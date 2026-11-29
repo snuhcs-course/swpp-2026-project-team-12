@@ -34,10 +34,24 @@ object Telemetry {
         }
     }
 
+    /** Screen mode of the signed-in account; null until known. Sent with every event so usage splits by mode. */
+    @Volatile var elderMode: Boolean? = null
+        private set
+
+    fun mode(elder: Boolean?) {
+        elderMode = elder
+        val value = elder?.toString()
+        runCatching {
+            analytics?.setUserProperty("elder_mode", value)
+            crashlytics?.setCustomKey("elder_mode", value ?: "unknown")
+        }
+    }
+
     fun event(name: String, fields: Map<String, Any>) {
         val safe = fields.filterKeys { it in allowed } + mapOf("schema_version" to 1,
             "event_id" to UUID.randomUUID().toString(), "environment" to if (BuildConfig.DEBUG) "test" else "production",
-            "app_version" to BuildConfig.VERSION_NAME, "component" to "android")
+            "app_version" to BuildConfig.VERSION_NAME, "component" to "android") +
+            (elderMode?.let { mapOf("elder_mode" to it) } ?: emptyMap())
         sink?.invoke(name, safe)
         runCatching {
             val params = Bundle()

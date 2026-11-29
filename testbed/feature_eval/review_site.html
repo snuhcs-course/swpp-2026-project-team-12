@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>AI 기능 검수</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --paper: #fff; --ink: #24211d; --muted: #6f685f; --line: #e3ddd3;
+    --accent: #2f5d8a; --accent-soft: #e6eef6; --pass: #2e7d4f; --pass-soft: #e3f2e8;
+    --fail: #b3412e; --fail-soft: #f8e5e1; --output: #fff8e6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1a18; --paper: #262421; --ink: #ece7df; --muted: #a59d92; --line: #3a3732;
+      --accent: #8db7e0; --accent-soft: #2b3642; --pass: #7cc89a; --pass-soft: #233529;
+      --fail: #ec8f7d; --fail-soft: #3d2622; --output: #332e22;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.6 "Pretendard", "Noto Sans KR", system-ui, sans-serif; }
+  button, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--paper); border-radius: 8px; padding: 6px 12px; }
+  button:hover { border-color: var(--accent); }
+  button:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { .primary { color: #10161c; } }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 80px; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  header h1 { font-size: 18px; margin: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; width: 160px; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+  .tab[aria-selected="true"] { background: var(--accent-soft); border-color: var(--accent); font-weight: 600; }
+  .pills { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 16px; }
+  .pill { min-width: 34px; padding: 2px 6px; font-size: 13px; }
+  .pill.done { background: var(--pass-soft); border-color: var(--pass); }
+  .pill[aria-current="true"] { outline: 2px solid var(--accent); }
+  .card { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  h3 { font-size: 13px; margin: 14px 0 4px; color: var(--muted); font-weight: 600; }
+  section.output { background: var(--output); border-radius: 8px; padding: 6px 10px 10px; margin-top: 12px; }
+  .kv { margin: 0; }
+  .kv > div { margin: 2px 0 6px; }
+  .kv dt { font-size: 12px; color: var(--muted); }
+  .kv dd { margin: 0 0 0 0; white-space: pre-wrap; word-break: break-word; }
+  .nested { border-left: 2px solid var(--line); padding-left: 10px; margin: 4px 0; }
+  .images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .images img { width: 150px; height: 150px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; }
+  .criterion { border-top: 1px solid var(--line); padding: 12px 0; }
+  .criterion:first-of-type { border-top: 0; padding-top: 0; }
+  .criterion code { font-size: 12px; color: var(--muted); }
+  .choice { display: flex; gap: 6px; margin-top: 6px; }
+  .choice button { flex: 1; padding: 8px; }
+  .choice button[aria-pressed="true"].pass { background: var(--pass-soft); border-color: var(--pass); color: var(--pass); font-weight: 700; }
+  .choice button[aria-pressed="true"].fail { background: var(--fail-soft); border-color: var(--fail); color: var(--fail); font-weight: 700; }
+  textarea { width: 100%; min-height: 72px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg); }
+  .nav { display: flex; gap: 6px; justify-content: space-between; margin-top: 14px; }
+  .rules { margin: 0; padding-left: 20px; }
+  .instructions { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+                  padding: 10px 12px; margin: 6px 0 12px; font-size: 14px; }
+  details summary { cursor: pointer; color: var(--muted); margin-bottom: 8px; }
+  .names { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .names button { padding: 12px 20px; font-size: 16px; }
+  dialog { border: 0; padding: 0; background: transparent; max-width: 95vw; }
+  dialog img { max-width: 95vw; max-height: 90vh; border-radius: 8px; display: block; }
+  dialog::backdrop { background: rgba(0,0,0,.75); }
+  .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg);
+           padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<dialog id="zoom"><img alt=""></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script id="review-data" type="application/json">__REVIEW_DATA__</script>
+<script>
+const DATA = JSON.parse(document.getElementById("review-data").textContent);
+const app = document.getElementById("app");
+const state = { reviewer: localStorage.getItem(`review:${DATA.sample_id}:who`), feature: 0, index: 0, answers: {} };
+
+const key = () => `review:${DATA.sample_id}:${state.reviewer}`;
+const load = () => { try { return JSON.parse(localStorage.getItem(key())) || {}; } catch { return {}; } };
+const save = () => localStorage.setItem(key(), JSON.stringify(state.answers));
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (value !== false && value != null) node.setAttribute(name, value === true ? "" : value);
+  }
+  for (const child of children.flat(Infinity)) if (child != null) node.append(child instanceof Node ? child : String(child));
+  return node;
+};
+function toast(text) {
+  const box = document.getElementById("toast");
+  box.textContent = text; box.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => box.classList.remove("show"), 1800);
+}
+
+const answer = (feature, id) => ((state.answers[feature] ||= {})[id] ||= {});
+const isDone = (feature, kase) => Object.keys(kase.criteria).every((name) => ["pass", "fail"].includes(state.answers[feature.name]?.[kase.id]?.[name]));
+const doneCount = (feature) => feature.cases.filter((kase) => isDone(feature, kase)).length;
+const total = DATA.features.reduce((sum, feature) => sum + feature.cases.length, 0);
+
+function renderValue(value) {
+  if (value == null || value === "") return el("span", { class: "muted" }, "(없음)");
+  if (Array.isArray(value)) {
+    if (!value.length) return el("span", { class: "muted" }, "(없음)");
+    return el("div", {}, value.map((item) => el("div", { class: "nested" }, renderValue(item))));
+  }
+  if (typeof value === "object") {
+    return el("dl", { class: "kv" }, Object.entries(value).map(([name, item]) =>
+      el("div", {}, el("dt", {}, name), el("dd", {}, renderValue(item)))));
+  }
+  return String(value);
+}
+
+function chooseReviewer() {
+  app.replaceChildren(
+    el("div", { class: "card" },
+      el("h1", {}, "AI 기능 검수"),
+      el("p", { class: "muted" }, `${DATA.dataset} · 총 ${total}건 · 샘플 ${DATA.sample_id}`),
+      el("ul", { class: "rules" },
+        el("li", {}, "다른 검수자와 답을 나누지 말고, 끝날 때까지 judge 결과도 보지 않습니다."),
+        el("li", {}, "기준마다 '통과' 또는 '실패'를 고릅니다. 애매하거나 실패면 메모에 이유를 적어 주세요."),
+        el("li", {}, "답은 이 브라우저에 자동 저장됩니다. 다른 기기에서 이어 하려면 '답안 받기' 파일을 '답안 불러오기'로 옮기세요."),
+        el("li", {}, "다 마치면 '답안 받기'로 파일을 받아 담당자에게 보내 주세요.")),
+      el("h2", { style: "margin-top:16px" }, "판정 규칙"),
+      el("p", { class: "small muted" }, "AI judge가 받은 지시문 원문입니다. case마다 나오는 기준 문구와 이 규칙만으로 판정해 주세요."),
+      el("div", { class: "instructions" }, DATA.instructions),
+      el("h2", { style: "margin-top:16px" }, "누구인가요?"),
+      el("div", { class: "names" }, DATA.reviewers.map((name) => el("button", { class: "primary", onclick: () => {
+        state.reviewer = name; localStorage.setItem(`review:${DATA.sample_id}:who`, name);
+        state.answers = load(); jumpToFirstOpen(); render();
+      } }, name)))));
+}
+
+function jumpToFirstOpen() {
+  for (const [f, feature] of DATA.features.entries()) {
+    const i = feature.cases.findIndex((kase) => !isDone(feature, kase));
+    if (i >= 0) { state.feature = f; state.index = i; return; }
+  }
+  state.feature = 0; state.index = 0;
+}
+
+function download() {
+  const body = { sample_id: DATA.sample_id, reviewer: state.reviewer, saved_at: new Date().toISOString(), answers: state.answers };
+  const link = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(body, null, 1)], { type: "application/json" })),
+                         download: `review-${state.reviewer}-${DATA.sample_id}.json` });
+  document.body.append(link); link.click(); link.remove();
+  const done = DATA.features.reduce((sum, feature) => sum + doneCount(feature), 0);
+  toast(done === total ? "답안을 받았어요. 담당자에게 보내 주세요." : `답안을 받았어요. 아직 ${total - done}건이 남았어요.`);
+}
+
+function upload() {
+  const input = el("input", { type: "file", accept: "application/json" });
+  input.addEventListener("change", async () => {
+    try {
+      const body = JSON.parse(await input.files[0].text());
+      if (body.sample_id !== DATA.sample_id) throw new Error("다른 검수 샘플의 답안이에요.");
+      if (body.reviewer !== state.reviewer) throw new Error(`${body.reviewer}님의 답안이에요. 검수자를 확인해 주세요.`);
+      state.answers = body.answers || {}; save(); jumpToFirstOpen(); render(); toast("답안을 불러왔어요.");
+    } catch (error) { alert(error.message || "답안 파일을 읽지 못했어요."); }
+  });
+  input.click();
+}
+
+function render() {
+  const feature = DATA.features[state.feature];
+  const kase = feature.cases[state.index];
+  const done = DATA.features.reduce((sum, item) => sum + doneCount(item), 0);
+  const record = answer(feature.name, kase.id);
+  const material = { ...kase.material };
+  const output = material["평가할 출력"]; delete material["평가할 출력"];
+
+  const move = (step) => {
+    const next = state.index + step;
+    if (next >= 0 && next < feature.cases.length) { state.index = next; render(); window.scrollTo(0, 0); }
+  };
+  const nextOpen = () => {
+    const order = DATA.features.flatMap((item, f) => item.cases.map((c, i) => ({ f, i, open: !isDone(item, c) })));
+    const here = order.findIndex((item) => item.f === state.feature && item.i === state.index);
+    const target = [...order.slice(here + 1), ...order.slice(0, here)].find((item) => item.open);
+    if (target) { state.feature = target.f; state.index = target.i; render(); window.scrollTo(0, 0); }
+    else toast("모든 항목을 마쳤어요. '답안 받기'를 눌러 주세요.");
+  };
+
+  app.replaceChildren(
+    el("header", {},
+      el("div", {}, el("h1", {}, `AI 기능 검수 · ${state.reviewer}`),
+        el("div", { class: "actions small muted" },
+          el("div", { class: "bar", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": done },
+            el("div", { style: `width:${(done / total) * 100}%` })),
+          `${done} / ${total}건 완료`)),
+      el("div", { class: "actions" },
+        el("button", { class: "primary", onclick: download }, "답안 받기"),
+        el("button", { onclick: upload }, "답안 불러오기"),
+        el("button", { onclick: () => { state.reviewer = null; localStorage.removeItem(`review:${DATA.sample_id}:who`); chooseReviewer(); } }, "검수자 바꾸기"))),
+    el("div", { class: "tabs", role: "tablist" }, DATA.features.map((item, f) =>
+      el("button", { class: "tab", role: "tab", "aria-selected": f === state.feature ? "true" : "false",
+                     onclick: () => { state.feature = f; state.index = 0; render(); } },
+        `${item.name} ${doneCount(item)}/${item.cases.length}`))),
+    el("div", { class: "pills", "aria-label": "case 목록" }, feature.cases.map((item, i) =>
+      el("button", { class: `pill${isDone(feature, item) ? " done" : ""}`, "aria-current": i === state.index ? "true" : "false",
+                     title: item.id, onclick: () => { state.index = i; render(); } }, i + 1))),
+    el("div", { class: "grid" },
+      el("div", { class: "card" },
+        el("h2", {}, `${feature.name} · ${state.index + 1}/${feature.cases.length}`),
+        el("div", { class: "small muted" }, kase.id),
+        Object.entries(material).map(([name, value]) => [el("h3", {}, name), renderValue(value)]),
+        el("section", { class: "output" }, el("h3", {}, "평가할 출력"), renderValue(output)),
+        kase.images.length ? el("div", { class: "images" }, kase.images.map((src, i) =>
+          el("img", { src, alt: `사진 ${i + 1}`, loading: "lazy", onclick: () => {
+            const zoom = document.getElementById("zoom"); zoom.querySelector("img").src = src; zoom.showModal();
+          } }))) : null),
+      el("div", { class: "card" },
+        el("h2", {}, "판정"),
+        el("details", { class: "small" }, el("summary", {}, "판정 규칙 (judge 지시문 원문)"),
+          el("div", { class: "instructions" }, DATA.instructions)),
+        Object.entries(kase.criteria).map(([name, text]) => el("div", { class: "criterion" },
+          el("div", {}, el("code", {}, name)),
+          el("div", {}, text),
+          el("div", { class: "choice", role: "group", "aria-label": name }, [["pass", "통과"], ["fail", "실패"]].map(([value, label]) =>
+            el("button", { class: value, "aria-pressed": record[name] === value ? "true" : "false", onclick: () => {
+              record[name] = value; save(); render();
+            } }, label))))),
+        el("h3", {}, "메모"),
+        el("textarea", { "aria-label": "메모", placeholder: "애매하거나 실패인 이유",
+                         oninput: (event) => { record[DATA.note_column] = event.target.value; save(); } },
+          record[DATA.note_column] || ""),
+        el("div", { class: "nav" },
+          el("button", { onclick: () => move(-1), disabled: state.index === 0 }, "← 이전"),
+          el("button", { class: "primary", onclick: nextOpen }, "다음 미완료 →"),
+          el("button", { onclick: () => move(1), disabled: state.index === feature.cases.length - 1 }, "다음 →")))));
+}
+
+document.getElementById("zoom").addEventListener("click", (event) => event.currentTarget.close());
+if (state.reviewer && DATA.reviewers.includes(state.reviewer)) { state.answers = load(); jumpToFirstOpen(); render(); }
+else chooseReviewer();
+</script>
+</body>
+</html>

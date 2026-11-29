@@ -7,7 +7,25 @@ import org.junit.Test
 import java.net.InetSocketAddress
 
 class TelemetryTest {
-    @After fun cleanup() { Telemetry.sink = null }
+    @After fun cleanup() { Telemetry.sink = null; Telemetry.mode(null) }
+
+    @Test fun screenModeIsAttachedToEveryEventOnceKnown() {
+        val records = mutableListOf<Map<String, Any>>()
+        Telemetry.sink = { _, fields -> records.add(fields) }
+        Telemetry.mode(null)
+        Telemetry.event("feature_stage", mapOf("stage" to "before_sign_in"))
+        assertFalse(records.last().containsKey("elder_mode"))
+        Telemetry.mode(true)
+        val operation = Telemetry.start("tutorial")
+        operation.stage("elder_listen")
+        assertEquals(listOf(true, true), records.takeLast(2).map { it["elder_mode"] })
+        Telemetry.mode(false)
+        Telemetry.screen("home")
+        assertEquals(false, records.last()["elder_mode"])
+        // A caller cannot override the mode through its own fields.
+        Telemetry.event("feature_stage", mapOf("stage" to "x", "elder_mode" to true))
+        assertEquals(false, records.last()["elder_mode"])
+    }
 
     @Test fun retriesKeepOperationAndCountHttpAttemptsWithoutContent() {
         val records = mutableListOf<Pair<String, Map<String, Any>>>()

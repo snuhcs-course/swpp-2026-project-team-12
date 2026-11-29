@@ -1,4 +1,4 @@
--- GoogleSQL. Replace PROJECT_ID.analytics_PROPERTY_ID; query exported production events.
+-- GoogleSQL. Project talkdock-c14ff, Analytics export dataset analytics_564441562.
 WITH decoded AS (
   SELECT
     (SELECT value.string_value FROM UNNEST(event_params) WHERE key='event_id') AS event_id,
@@ -8,7 +8,7 @@ WITH decoded AS (
     (SELECT value.string_value FROM UNNEST(event_params) WHERE key='result') AS result,
     (SELECT value.int_value FROM UNNEST(event_params) WHERE key='duration_ms') AS duration_ms,
     event_timestamp
-  FROM `PROJECT_ID.analytics_PROPERTY_ID.events_*`
+  FROM `talkdock-c14ff.analytics_564441562.events_*`
   WHERE event_name='api_result'
     AND _TABLE_SUFFIX BETWEEN FORMAT_DATE('%Y%m%d',DATE_SUB(CURRENT_DATE('Asia/Seoul'),INTERVAL 7 DAY))
       AND FORMAT_DATE('%Y%m%d',CURRENT_DATE('Asia/Seoul'))

@@ -29,11 +29,11 @@ android {
     namespace = "kr.talkdock.app"
     compileSdk = 36
     defaultConfig {
-        applicationId = "kr.talkdock.app"
+        applicationId = providers.gradleProperty("talkDockApplicationId").getOrElse("kr.talkdock.app")
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("talkDockVersionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("talkDockVersionName").getOrElse("0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Opt-in checks (live memory demo, phone notification preview) skip themselves unless asked for;
         // leave them out of the default run entirely. Passing their opt-in argument includes them again.
