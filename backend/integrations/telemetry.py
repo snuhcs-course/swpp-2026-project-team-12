@@ -18,12 +18,45 @@ FIELDS = frozenset("operation_id request_id job_id notification_id component fea
 
 
 class LocalLogHandler(RotatingFileHandler):
-    def __init__(self, directory):
+    """Per-process JSONL log. A full file is gzipped into archive/ instead of being overwritten.
+
+    The dashboard reads only the live files at the top level, so it stays fast; archive/ keeps
+    the whole period (for example a beta week) for later analysis, pruned after retention_days.
+    """
+
+    def __init__(self, directory, max_bytes=5 * 1024 * 1024, retention_days=30):
         from pathlib import Path
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
-        super().__init__(path / f"{os.getpid()}.jsonl", maxBytes=5 * 1024 * 1024,
-                         backupCount=2, encoding="utf-8", delay=True)
+        self.archive_dir = path / "archive"
+        self.retention_days = retention_days
+        # backupCount=1 only enables rollover; the rotator moves the file to the archive instead.
+        super().__init__(path / f"{os.getpid()}.jsonl", maxBytes=max_bytes,
+                         backupCount=1, encoding="utf-8", delay=True)
+        self.rotator = self.archive
+
+    def archive(self, source, _destination):
+        import gzip
+        import shutil
+        from pathlib import Path
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        target = self.archive_dir / f"{Path(source).stem}-{stamp}.jsonl.gz"
+        with open(source, "rb") as raw, gzip.open(target, "wb") as packed:
+            shutil.copyfileobj(raw, packed)
+        os.remove(source)
+        self.prune()
+
+    def prune(self):
+        if not self.retention_days:
+            return
+        cutoff = time.time() - self.retention_days * 86400
+        for old in self.archive_dir.glob("*.jsonl.gz"):
+            try:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass  # Another process may have pruned it first.
 
 
 def identifier(value=None):

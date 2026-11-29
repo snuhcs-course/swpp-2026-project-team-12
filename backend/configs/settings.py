@@ -163,8 +163,13 @@ LOGGING = {
                 "django.server": {"handlers": ["console"], "level": "WARNING", "propagate": False},
                 "django.request": {"handlers": ["console"], "level": "WARNING", "propagate": False}},
 }
+# Full files move to TELEMETRY_LOG_DIR/archive as gzip; archives older than the retention are deleted.
+TELEMETRY_LOG_MAX_BYTES = int(os.getenv("TELEMETRY_LOG_MAX_BYTES", 5 * 1024 * 1024))
+TELEMETRY_LOG_RETENTION_DAYS = int(os.getenv("TELEMETRY_LOG_RETENTION_DAYS", "30"))
 LOGGING["handlers"]["local"] = {"()": "integrations.telemetry.LocalLogHandler",
-                               "directory": str(TELEMETRY_LOG_DIR), "formatter": "telemetry"}
+                               "directory": str(TELEMETRY_LOG_DIR), "formatter": "telemetry",
+                               "max_bytes": TELEMETRY_LOG_MAX_BYTES,
+                               "retention_days": TELEMETRY_LOG_RETENTION_DAYS}
 LOGGING["root"]["handlers"].append("local")
 for _logger in LOGGING["loggers"].values():
     _logger["handlers"].append("local")

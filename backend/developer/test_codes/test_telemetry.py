@@ -68,3 +68,33 @@ class TelemetryTests(TestCase):
         self.assertEqual(job.status, 'success')
         self.assertIsNotNone(job.completed_at)
         self.assertEqual(context.get(), {})
+
+    def test_full_log_files_are_archived_and_old_archives_pruned(self):
+        import gzip
+        import os
+        import tempfile
+        import time
+        from pathlib import Path
+        from integrations.telemetry import LocalLogHandler
+        with tempfile.TemporaryDirectory() as directory:
+            handler = LocalLogHandler(directory, max_bytes=60, retention_days=30)  # ~4 lines per file
+            handler.setFormatter(logging.Formatter('%(message)s'))
+            stale = Path(directory) / 'archive' / 'old-20200101T000000000000Z.jsonl.gz'
+            stale.parent.mkdir()
+            stale.write_bytes(gzip.compress(b'{}\n'))
+            ancient = time.time() - 40 * 86400
+            os.utime(stale, (ancient, ancient))
+            try:
+                for index in range(20):
+                    handler.emit(logging.LogRecord('t', logging.INFO, __file__, 1, f'{{"line": {index}}}', (), None))
+            finally:
+                handler.close()
+            archives = sorted((Path(directory) / 'archive').glob('*.jsonl.gz'))
+            self.assertTrue(archives, 'a full file is archived, not overwritten')
+            self.assertNotIn(stale, archives, 'archives past the retention are deleted')
+            # Nothing is lost: archived and live lines together hold every record once.
+            lines = [line for path in archives for line in gzip.decompress(path.read_bytes()).splitlines()]
+            lines += (Path(directory) / f'{os.getpid()}.jsonl').read_bytes().splitlines()
+            self.assertEqual(sorted(json.loads(line)['line'] for line in lines), list(range(20)))
+            # The dashboard reads only top-level files, so archives do not slow it down.
+            self.assertEqual([p.name for p in Path(directory).glob('*.jsonl*')], [f'{os.getpid()}.jsonl'])

@@ -247,6 +247,7 @@ class MainActivity : ComponentActivity() {
         startupOperation = Telemetry.start("app_start")
         startupOperation.stage("app_created", fields = mapOf("reason" to if (state == null) "cold" else "recreated"))
         ui = Ui(this); sessions = SessionStore(this); drafts = LocalDrafts(this); session = sessions.current()
+        Telemetry.mode(session?.optBoolean("large", false))
         outgoing = ViewModelProvider(this)[OutgoingPosts::class.java]
         outgoing.onChange = ::updatePosting
         pendingPush = state?.getString("pendingPush")?.let { saved ->
@@ -568,7 +569,7 @@ class MainActivity : ComponentActivity() {
                 controls.addView(this, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
             }
             updateGuideVolume()
-            controls.addView(ui.iconButton("close", "안내 닫기", ::closeGuide).apply { tag = "guide-close" })
+            controls.addView(ui.iconButton("close", "안내 닫기") { closeGuide(dismissed = true) }.apply { tag = "guide-close" })
             if (helpSlot != null) {
                 helpSlot.addView(controls, FrameLayout.LayoutParams(-2, -2))
             } else {
@@ -1112,6 +1113,7 @@ class MainActivity : ComponentActivity() {
             feedCommentCache.clear(); feedAnchorId = null; clearFeedSnapshot()
         }
         sessions.save(value, big); session = value; room = value.optJSONObject("room") ?: JSONObject()
+        Telemetry.mode(big)
         configurePush()
         imageLoader.clear()
     }
@@ -1775,7 +1777,13 @@ class MainActivity : ComponentActivity() {
         guideHelp?.visibility = if (visible) View.GONE else View.VISIBLE
     }
 
-    private fun closeGuide() {
+    /** One tutorial run, from its first cue until the guide closes; each cue shown is a stage. */
+    private var tutorialOperation: Telemetry.Operation? = null
+
+    /** dismissed = closed with 안내 닫기 before the guide finished on its own. */
+    private fun closeGuide(dismissed: Boolean = false) {
+        tutorialOperation?.stage("closed", result = if (dismissed) "dismissed" else "success")
+        tutorialOperation = null
         clearCue()
         listenCueWaiting = false
         askAfterReply = false
@@ -1790,6 +1798,8 @@ class MainActivity : ComponentActivity() {
                         tapFirst: Boolean = false, reveal: Boolean = false) {
         if (foreground) narrator.present(line)
         if (guideCue?.target === target && androidx.core.view.ViewCompat.getStateDescription(target) == line.description) return
+        val tutorial = tutorialOperation ?: Telemetry.start("tutorial").also { tutorialOperation = it }
+        tutorial.stage(line.name.lowercase())  // e.g. elder_listen, comment, send_comment, elder_day
         guideCue?.clear()
         setGuideControlsVisible(true)
         val cue = TutorialCue(target, line.description, example, tapFirst)
@@ -1905,6 +1915,8 @@ class MainActivity : ComponentActivity() {
         digestDate = date
         navigation("하루", { home() }, name = "digest")
         val client = api; val chosen = LocalDate.parse(date)
+        // One digest visit: screen_shown carries the summary state (ready, pending or empty), then listening.
+        val digestOperation = Telemetry.start("daily_digest")
         heading("우리 가족의 하루", if (large) "가족이 보낸 하루 이야기를 들어 보세요." else "달력에서 함께한 날을 골라 보세요.")
         async({
             val history = client.request("digests/history/")
@@ -1919,7 +1931,9 @@ class MainActivity : ComponentActivity() {
                 }
             Triple(days, summary, posts)
         }, "가족의 하루 이야기를 정리하고 있어요.", waitHint = TodakWaitingView.SLOW_HINT) { (days, summary, posts) ->
-            if (large) { elderDigest(chosen, summary, posts, client); return@async }
+            digestOperation.stage("screen_shown", fields = mapOf("reason" to summary.optString("status", "unknown"),
+                "count" to posts.size))
+            if (large) { elderDigest(chosen, summary, posts, client, digestOperation); return@async }
             content.addView(FeedCalendarSheet(this, ui, large, chosen, LocalDate.now(ZoneId.of("Asia/Seoul")), days,
                 allowEmptyDays = true) { picked -> digest(picked.toString()) })
             ui.gap(content, 20); ui.label(content, "${chosen.monthValue}월 ${chosen.dayOfMonth}일의 소식", 22f, true)
@@ -1939,7 +1953,9 @@ class MainActivity : ComponentActivity() {
             val text = summary.optString("text")
             if (text.isNotBlank() && summary.optString("status") == "ready") {
                 content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, large,
-                    playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true).also { replyPreview = it })
+                    playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true,
+                    onPlay = { digestOperation.stage("playback_started") },
+                    onFinished = { digestOperation.stage("playback_ended") }).also { replyPreview = it })
             } else {
                 ui.ghost(content, "오늘 이야기 듣기") { toast("하루 요약이 준비되면 들을 수 있어요.") }
                 ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
@@ -1948,7 +1964,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Elderly day view: no calendar, listening first, and one step back or forward at a time. */
-    private fun elderDigest(chosen: LocalDate, summary: JSONObject, posts: List<JSONObject>, client: ApiClient) {
+    private fun elderDigest(chosen: LocalDate, summary: JSONObject, posts: List<JSONObject>, client: ApiClient,
+                            digestOperation: Telemetry.Operation) {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
         val day = if (chosen == today) "오늘" else "${chosen.monthValue}월 ${chosen.dayOfMonth}일"
         val steps = ui.row()
@@ -1971,8 +1988,14 @@ class MainActivity : ComponentActivity() {
         if (text.isNotBlank() && summary.optString("status") == "ready") {
             content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, true,
                 playLabel = "${day} 이야기 듣기", stopLabel = "듣기 중지", primary = true,
-                onPlay = { if (tabTour == "day-listen") { tabTour = "day-listening"; clearCue() } },
-                onFinished = { if (tabTour == "day-listening") tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS) }).also {
+                onPlay = {
+                    digestOperation.stage("playback_started")
+                    if (tabTour == "day-listen") { tabTour = "day-listening"; clearCue() }
+                },
+                onFinished = {
+                    digestOperation.stage("playback_ended")
+                    if (tabTour == "day-listening") tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS)
+                }).also {
                     replyPreview = it; it.tag = "elder-day-listen"
                     if (startTabTour("digest")) tourCue("day-listen", it, TutorialLine.ELDER_DAY)
                 })
