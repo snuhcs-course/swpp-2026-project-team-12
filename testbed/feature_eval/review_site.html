@@ -96,7 +96,7 @@ const el = (tag, attrs = {}, ...children) => {
     if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
     else if (value !== false && value != null) node.setAttribute(name, value === true ? "" : value);
   }
-  for (const child of children.flat()) if (child != null) node.append(child instanceof Node ? child : String(child));
+  for (const child of children.flat(Infinity)) if (child != null) node.append(child instanceof Node ? child : String(child));
   return node;
 };
 function toast(text) {

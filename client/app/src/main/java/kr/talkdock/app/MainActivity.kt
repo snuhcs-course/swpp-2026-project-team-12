@@ -244,10 +244,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         Telemetry.initialize(applicationContext)
+        // Restore the saved screen mode first, so app_start's events already carry elder_mode.
+        sessions = SessionStore(this); session = sessions.current()
+        Telemetry.mode(session?.optBoolean("large", false))
         startupOperation = Telemetry.start("app_start")
         startupOperation.stage("app_created", fields = mapOf("reason" to if (state == null) "cold" else "recreated"))
-        ui = Ui(this); sessions = SessionStore(this); drafts = LocalDrafts(this); session = sessions.current()
-        Telemetry.mode(session?.optBoolean("large", false))
+        ui = Ui(this); drafts = LocalDrafts(this)
         outgoing = ViewModelProvider(this)[OutgoingPosts::class.java]
         outgoing.onChange = ::updatePosting
         pendingPush = state?.getString("pendingPush")?.let { saved ->
@@ -506,11 +508,14 @@ class MainActivity : ComponentActivity() {
         closeAssistantMenu(); detailCard = null; detailPostAudio = null; commentTarget = null
         sheetPostingStatus = null
         assistantDialog?.dismiss(); profileMenuDialog?.dismiss(); commentsDialog?.dismiss()
+        // Leaving the screen ends a tab tour, and the first guide on screens it does not continue on.
+        val leavesGuide = name !in setOf("home", "post", "detail", "voice", "review", "roomSync") && guideStep != null
+        if (tabTour != null || leavesGuide) endTutorial(GuideEnd.INTERRUPTED)
         clearCue(); tabTour = null
         feedCards.clear()
         assistant = null; assistantPost = null; assistantViewport = null; feedPostTargets.clear()
         stopPostAudio(); replyPreview?.stop(); replyPreview = null
-        if (name !in setOf("home", "post", "detail", "voice", "review", "roomSync")) guideStep = null
+        if (leavesGuide) guideStep = null
         feedReady = false
         stopVoicePreview(); resetVoicePreview = null
         Telemetry.screen(name)
@@ -569,7 +574,7 @@ class MainActivity : ComponentActivity() {
                 controls.addView(this, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
             }
             updateGuideVolume()
-            controls.addView(ui.iconButton("close", "안내 닫기") { closeGuide(dismissed = true) }.apply { tag = "guide-close" })
+            controls.addView(ui.iconButton("close", "안내 닫기") { closeGuide(GuideEnd.DISMISSED) }.apply { tag = "guide-close" })
             if (helpSlot != null) {
                 helpSlot.addView(controls, FrameLayout.LayoutParams(-2, -2))
             } else {
@@ -1060,7 +1065,7 @@ class MainActivity : ComponentActivity() {
                     if (target.composer.input.text.toString() == upload.text) target.composer.input.setText("")
                     target.composer.setSending(false)
                 }
-                if (guideStep == GuideStep.REPLYING && selectedPost?.optInt("id") == postId) closeGuide()
+                if (guideStep == GuideStep.REPLYING && selectedPost?.optInt("id") == postId) closeGuide(GuideEnd.SUCCESS)
                 refreshPostedComments(postId, scope)
             }
         }
@@ -1780,10 +1785,22 @@ class MainActivity : ComponentActivity() {
     /** One tutorial run, from its first cue until the guide closes; each cue shown is a stage. */
     private var tutorialOperation: Telemetry.Operation? = null
 
-    /** dismissed = closed with 안내 닫기 before the guide finished on its own. */
-    private fun closeGuide(dismissed: Boolean = false) {
-        tutorialOperation?.stage("closed", result = if (dismissed) "dismissed" else "success")
+    /**
+     * How a tutorial run ended, recorded as the `closed` stage's result:
+     * - success: the user did the step the last cue asked for (posted, sent the reply, tapped the tour's last button).
+     * - dismissed: closed with 안내 닫기.
+     * - interrupted: anything else that ended it (another post's reply opened, reply closed unsent, left the screen).
+     */
+    private enum class GuideEnd(val result: String) { SUCCESS("success"), DISMISSED("dismissed"), INTERRUPTED("interrupted") }
+
+    /** Records the open tutorial run as ended; a no-op when no cue was shown. */
+    private fun endTutorial(end: GuideEnd) {
+        tutorialOperation?.stage("closed", result = end.result)
         tutorialOperation = null
+    }
+
+    private fun closeGuide(end: GuideEnd) {
+        endTutorial(end)
         clearCue()
         listenCueWaiting = false
         askAfterReply = false
@@ -1878,7 +1895,8 @@ class MainActivity : ComponentActivity() {
                 else showCue(card, TutorialLine.REPLY, reveal = true)
                 markSeen(replyKey())
             }
-            else -> closeGuide()
+            // No step applies any more (e.g. the composer was left unposted): the run did not finish.
+            else -> closeGuide(GuideEnd.INTERRUPTED)
         }
         scheduleReplyCheck()
     }
@@ -1970,7 +1988,7 @@ class MainActivity : ComponentActivity() {
         val day = if (chosen == today) "오늘" else "${chosen.monthValue}월 ${chosen.dayOfMonth}일"
         val steps = ui.row()
         val previous = ui.ghost(steps, "◀ 전날", 64) {
-            if (!busy) { if (tabTour == "day-previous" || tabTour == "day-listening") closeGuide(); digest(chosen.minusDays(1).toString()) }
+            if (!busy) { if (tabTour == "day-previous" || tabTour == "day-listening") closeGuide(GuideEnd.SUCCESS); digest(chosen.minusDays(1).toString()) }
         }.apply {
             tag = "elder-day-previous"; contentDescription = "전날 이야기"
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(8) }
@@ -2103,7 +2121,7 @@ class MainActivity : ComponentActivity() {
                     pendingMemoryPanel = panel; narrator.interrupt()
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), microphoneCode)
                 },
-                beforeRecording = { if (tabTour == "memory-voice" || tabTour == "memory-listening") closeGuide(); narrator.interrupt(); speaker.stop(); replyPreview?.stop() }) else null,
+                beforeRecording = { if (tabTour == "memory-voice" || tabTour == "memory-listening") closeGuide(GuideEnd.SUCCESS); narrator.interrupt(); speaker.stop(); replyPreview?.stop() }) else null,
             listen = if (large) ({ parent, answer ->
                 ui.gap(parent, 12)
                 parent.addView(ReplyAudioButton(this, ui, answer, api, speaker, summaries, true,
@@ -2480,7 +2498,7 @@ class MainActivity : ComponentActivity() {
             if (hasInvalidPhoto) { toast("읽을 수 없는 사진을 다시 선택해 주세요."); return@button }
             val scope = postingScope() ?: return@button
             narrator.interrupt()
-            if (guideStep == GuideStep.WRITING) closeGuide()
+            if (guideStep == GuideStep.WRITING) closeGuide(GuideEnd.SUCCESS)
             resetPhotoDraft(); drafts.clearPost(scope)
             outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.POST, draft,
                 thumbnail = previews.firstOrNull(), files = files) { client, progress ->
@@ -2542,9 +2560,10 @@ class MainActivity : ComponentActivity() {
     }
     /** Elderly feed: open the reply area inside the card; a second tap closes it. */
     /** Ends a guided reply: the elderly first guide goes on to 소식 물어보기, any other reply guide closes. */
-    private fun finishReplyGuide(postId: Int) {
+    /** sent = the reply area closed because the reply was sent, not because it was closed unsent. */
+    private fun finishReplyGuide(postId: Int, sent: Boolean) {
         if (guideStep != GuideStep.REPLYING) return
-        if (!askAfterReply || postId != guidePostId) { closeGuide(); return }
+        if (!askAfterReply || postId != guidePostId) { closeGuide(if (sent) GuideEnd.SUCCESS else GuideEnd.INTERRUPTED); return }
         askAfterReply = false
         guideStep = GuideStep.ASK
         clearCue()
@@ -2555,7 +2574,7 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleInlineReply(card: FeedPostCard) {
         if (busy || screen != "home") return
-        if (card.replyOpen) { card.hideReply(); finishReplyGuide(card.post.optInt("id")); return }
+        if (card.replyOpen) { card.hideReply(); finishReplyGuide(card.post.optInt("id"), sent = false); return }
         feedCards.filter { it !== card && it.replyOpen }.forEach { it.hideReply() }
         val post = card.post
         val tour = guideStep == GuideStep.LISTEN_COMMENT && guidePostId == post.optInt("id")
@@ -2568,7 +2587,8 @@ class MainActivity : ComponentActivity() {
         // In the elderly first guide it also leads on to 소식 물어보기 after the comment is sent or closed.
         val guided = tour || guideStep in setOf(GuideStep.REPLY, GuideStep.REPLYING) && guidePostId == post.optInt("id")
         if (guided) { askAfterReply = tour || askAfterReply; guideStep = GuideStep.REPLYING; clearCue() }
-        else if (guideStep != null) closeGuide()
+        // Opening another post's reply leaves the guided step unfinished.
+        else if (guideStep != null) closeGuide(GuideEnd.INTERRUPTED)
         val panel = card.reply ?: ElderReplyPanel(this, ui, post, api, summaries,
             hasMicrophone = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
             requestMicrophone = { pending ->
@@ -2576,7 +2596,7 @@ class MainActivity : ComponentActivity() {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), microphoneCode)
             },
             beforeRecording = { narrator.interrupt(); stopPostAudio() },
-            close = { card.hideReply(); finishReplyGuide(post.optInt("id")) },
+            close = { card.hideReply(); finishReplyGuide(post.optInt("id"), sent = false) },
             login = {
                 val username = session?.optString("username").orEmpty()
                 val userId = session?.optInt("user_id"); val big = large
@@ -2588,13 +2608,13 @@ class MainActivity : ComponentActivity() {
             submitText = { text ->
                 // textComment interrupts the narrator, so the next cue's voice starts after it.
                 card.hideReply(); textComment(post.getInt("id"), text)
-                finishReplyGuide(post.optInt("id"))
+                finishReplyGuide(post.optInt("id"), sent = true)
             },
             submitVoice = { draft ->
                 val scope = postingScope()
                 if (scope != null) {
                     card.hideReply(); narrator.interrupt()
-                    finishReplyGuide(post.optInt("id"))
+                    finishReplyGuide(post.optInt("id"), sent = true)
                     val draftId = draft.getInt("id")
                     outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY,
                         draft.optString("converted").ifBlank { draft.optString("recognized") }, post.getInt("id"), operation = Telemetry.resume(draft.optString("_telemetry_operation_id"), "voice_reply")) { client, _ ->
@@ -2621,7 +2641,7 @@ class MainActivity : ComponentActivity() {
             if (activePostAudio !== audio) stopPostAudio()
             activePostAudio = audio
             // Listening moves on from replying: close any reply area left open in the feed.
-            feedCards.filter { it.replyOpen }.forEach { it.hideReply(); finishReplyGuide(it.post.optInt("id")) }
+            feedCards.filter { it.replyOpen }.forEach { it.hideReply(); finishReplyGuide(it.post.optInt("id"), sent = false) }
             if (guideStep == GuideStep.LISTEN && screen == "home" && post.optInt("id") == guidePostId) {
                 // Point at 댓글 달기 only after the summary has been read (see playbackChanged).
                 guideStep = GuideStep.LISTEN_COMMENT
@@ -2817,7 +2837,7 @@ class MainActivity : ComponentActivity() {
             val scope = postingScope() ?: return@button
             val draftId = draft.getInt("id")
             narrator.interrupt()
-            if (guideStep == GuideStep.REPLYING) closeGuide()
+            if (guideStep == GuideStep.REPLYING) closeGuide(GuideEnd.SUCCESS)
             outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, draft.getString("converted"),
                 post.getInt("id"), operation = voiceOperation ?: Telemetry.start("voice_reply")) { client, _ ->
                 client.request("replies/$draftId/send/", "POST", JSONObject())
