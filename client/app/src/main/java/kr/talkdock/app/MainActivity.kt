@@ -2004,7 +2004,6 @@ class MainActivity : ComponentActivity() {
             ui.gap(content, 12)
             val text = summary.optString("text")
             if (text.isNotBlank() && summary.optString("status") == "ready") {
-                // ReplyAudioButton is not a ui.button, so it gets no top margin of its own.
                 content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, large,
                     playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true,
                     onPlay = { digestOperation.stage("playback_started") },
@@ -2017,8 +2016,6 @@ class MainActivity : ComponentActivity() {
                     layoutParams = LinearLayout.LayoutParams(-1, ui.dp(56))
                 }
                 ui.gap(content, 12)
-                ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
-            }
                 ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
             }
         }
