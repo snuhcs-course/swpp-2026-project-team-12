@@ -47,7 +47,16 @@ object Telemetry {
         }
     }
 
+    private val recent = ArrayDeque<Map<String, Any>>()
+
+    /** The last events with their allowed metadata only, attached to a bug report so it can be matched to server logs. */
+    fun recentEvents(): List<Map<String, Any>> = synchronized(recent) { recent.toList() }
+
     fun event(name: String, fields: Map<String, Any>) {
+        synchronized(recent) {
+            recent.addLast(fields.filterKeys { it in allowed } + mapOf("name" to name, "at" to System.currentTimeMillis()))
+            while (recent.size > 40) recent.removeFirst()
+        }
         val safe = fields.filterKeys { it in allowed } + mapOf("schema_version" to 1,
             "event_id" to UUID.randomUUID().toString(), "environment" to if (BuildConfig.DEBUG) "test" else "production",
             "app_version" to BuildConfig.VERSION_NAME, "component" to "android") +

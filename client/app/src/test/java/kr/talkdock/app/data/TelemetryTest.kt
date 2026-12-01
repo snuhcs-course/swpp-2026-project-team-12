@@ -27,6 +27,38 @@ class TelemetryTest {
         assertEquals(false, records.last()["elder_mode"])
     }
 
+    @Test fun recentEventsForBugReportsKeepOnlyAllowedFieldsAndTheLastForty() {
+        repeat(45) { index -> Telemetry.event("api_result", mapOf("route" to "/api/posts/", "http_status" to 500 + index,
+            "message" to "PRIVATE exception text")) }
+        val recent = Telemetry.recentEvents()
+        assertEquals(40, recent.size)
+        assertEquals(544, recent.last()["http_status"])
+        assertTrue(recent.all { it["name"] == "api_result" && "message" !in it && it["at"] is Long })
+    }
+
+    @Test fun bugReportIsOneMultipartRequestWithTheScreenshotOnlyWhenGiven() {
+        val bodies = mutableListOf<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/reports/") { exchange ->
+            bodies.add(exchange.requestBody.readBytes().toString(Charsets.ISO_8859_1))
+            val body = "{\"id\":7}".toByteArray()
+            exchange.sendResponseHeaders(201, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val client = ApiClient(baseUrl = "http://127.0.0.1:${server.address.port}/api/")
+            val context = org.json.JSONObject().put("screen", "home")
+            assertEquals(7, client.report("멈춰요", context, null).getInt("id"))
+            val shot = java.io.File.createTempFile("shot", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3)); deleteOnExit() }
+            client.report("멈춰요", context, shot)
+            assertTrue(bodies[0].contains("name=\"context\"") && !bodies[0].contains("name=\"screenshot\""))
+            assertTrue(bodies[1].contains("name=\"screenshot\"; filename=\"screen.jpg\""))
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test fun retriesKeepOperationAndCountHttpAttemptsWithoutContent() {
         val records = mutableListOf<Pair<String, Map<String, Any>>>()
         Telemetry.sink = { name, fields -> records.add(name to fields) }

@@ -396,7 +396,11 @@ class DailyQuestionPanel(
             }
         }
         send.contentDescription = "오늘의 질문 답변 저장"
-        error = ui.label(parent, "", if (large) 20f else 16f, color = ui.coralDeep).apply { visibility = GONE; accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+        error = ui.label(parent, "", if (large) 20f else 16f, color = ui.coralDeep).apply {
+            visibility = GONE; accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            // The message (what failed, cause, next step) sits under the send button, not touching it.
+            layoutParams = (layoutParams as LayoutParams).apply { topMargin = ui.dp(12) }
+        }
         ui.gap(parent, 8); ui.label(parent, "답변은 우리 가족에게 보여요. 나중에 수정할 수 있어요.", if (large) 18f else 12f, color = ui.muted)
     }
 

@@ -118,6 +118,12 @@ class ApiClient(var token: String = "", val baseUrl: String = BuildConfig.API_UR
             photos.mapIndexed { index, file -> UploadPart("images", "photo-$index.jpg", "image/jpeg", file) },
             mapOf("caption" to caption), onProgress)
 
+    /** A tester's bug report; [context] is controlled metadata only, [screenshot] is sent only when chosen. */
+    fun report(description: String, context: JSONObject, screenshot: File?): JSONObject =
+        multipartParts("reports/",
+            listOfNotNull(screenshot?.let { UploadPart("screenshot", "screen.jpg", "image/jpeg", it) }),
+            mapOf("description" to description, "context" to context.toString()))
+
     fun transcribe(postId: Int, audio: File): JSONObject =
         multipart("posts/$postId/replies/transcribe/", "audio", "recording.m4a", "audio/mp4", audio, emptyMap())
 
