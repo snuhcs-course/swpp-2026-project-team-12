@@ -209,6 +209,11 @@ class MainActivity : ComponentActivity() {
     private var treeDraft: FamilyTreeDraft? = null
     private var digestDate = LocalDate.now(ZoneId.of("Asia/Seoul")).toString()
     private var currentBack: (() -> Unit)? = null
+    /** The tab behind settings and account/room screens, scoped to the same signed-in family. */
+    private var mainTab = "home"
+    private var mainTabScope: String? = null
+    // Refreshing the same account's authentication token must not discard its tab history.
+    private fun mainTabOwner() = "${sessions.serverUrl()}:${session?.optInt("user_id")}:${room.optInt("id")}"
     private val large get() = session?.optBoolean("large", false) ?: false
     private val api get() = apiClient(session?.optString("token", "") ?: "", sessions.serverUrl(),
         room.optInt("id").takeIf { room.has("id") })
@@ -303,6 +308,8 @@ class MainActivity : ComponentActivity() {
         }
         dailyVoicePurpose = state?.getString("dailyVoicePurpose")
         digestDate = state?.getString("digestDate") ?: digestDate
+        mainTab = state?.getString("mainTab")?.takeIf { it in setOf("home", "digest", "memories") } ?: "home"
+        mainTabScope = state?.getString("mainTabScope")
         if (state != null && state.getString("guideRoom") == replyKey()) {
             guideRoom = replyKey()
             guideStep = state.getString("guideStep")?.let { GuideStep.valueOf(it) }
@@ -385,6 +392,8 @@ class MainActivity : ComponentActivity() {
         out.putBundle("dailyQuestion", dailyPanel?.snapshot() ?: dailyQuestionState)
         out.putString("dailyVoicePurpose", dailyVoicePurpose)
         out.putString("digestDate", digestDate)
+        out.putString("mainTab", mainTab)
+        out.putString("mainTabScope", mainTabScope)
         rememberMemories()?.let { out.putBundle("memories", it) }
         matchingMemoryState(memoryReturn)?.let { out.putBundle("memoryReturn", it) }
         if (screen in listOf("tree", "profile")) {
@@ -499,6 +508,10 @@ class MainActivity : ComponentActivity() {
     private fun json(vararg pairs: Pair<String, Any>) = JSONObject().apply { pairs.forEach { put(it.first, it.second) } }
     private fun objects(array: JSONArray): List<JSONObject> = (0 until array.length()).map { array.getJSONObject(it) }
     private fun navigation(title: String, back: (() -> Unit)? = null, name: String) {
+        if (name in setOf("home", "digest", "memories")) {
+            mainTab = name
+            mainTabScope = mainTabOwner()
+        }
         postVoiceInput?.close(); postVoiceInput = null
         guideHandler.removeCallbacks(checkForReply)
         rememberMemories()
@@ -1141,6 +1154,7 @@ class MainActivity : ComponentActivity() {
     }
     /** Drafts, the open post and the digest date belong to one room, so drop them when switching. */
     private fun resetRoomState() {
+        mainTab = "home"; mainTabScope = null
         stashPostDraft(); selectedPost = null
         dailyStatus = null; dailyQuestionState = null; dailyVoicePurpose = null; dailyPanel = null
         memoryTabState = null; memoryPanel = null; memoryReturn = null
@@ -1167,7 +1181,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun roomChoice() {
         val inRoom = room.has("id")
-        navigation("우리 가족방", if (inRoom) ({ home() }) else ({ welcome() }), name = "roomChoice")
+        navigation("우리 가족방", if (inRoom) ({ returnToMainTab() }) else ({ welcome() }), name = "roomChoice")
         val client = api
         async({ objects(client.request("families/").getJSONArray("rooms")) }, "가족방을 불러오고 있어요.", failure = {
             ui.ghost(content, "가족방 다시 불러오기") { roomChoice() }; false
@@ -1362,7 +1376,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun invite(password: String? = null) {
-        navigation("가족 초대", { home() }, name = "invite")
+        navigation("가족 초대", { returnToMainTab() }, name = "invite")
         heading("가족 방이 준비됐어요.", "초대코드와 가족 방 비밀번호를 가족에게 알려 주세요.")
         ui.note(content, room.getString("name"))
         ui.gap(content, 24)
@@ -3126,8 +3140,18 @@ class MainActivity : ComponentActivity() {
         board.post { board.centerOn(draft.selectedId ?: draft.ownerId) }
     }
 
+    private fun returnToMainTab() {
+        if (session == null) { welcome(); return }
+        if (!room.has("id")) { roomChoice(); return }
+        when (mainTab.takeIf { mainTabScope == mainTabOwner() }) {
+            "digest" -> digest(digestDate)
+            "memories" -> familyMemories()
+            else -> home()
+        }
+    }
+
     private fun members() {
-        navigation("설정", { home() }, name = "members")
+        navigation("설정", { returnToMainTab() }, name = "members")
         val client = api
         async({ client.request("families/current/") }) { data ->
             room = data
@@ -3196,7 +3220,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun accounts() {
-        navigation("이 휴대폰의 계정", { if (session == null) welcome() else if (room.has("id")) home() else roomChoice() }, name = "accounts")
+        navigation("이 휴대폰의 계정", { returnToMainTab() }, name = "accounts")
         heading("누구의 화면을 볼까요?", "이 휴대폰에서 로그인한 계정만 보여요.")
         sessions.all().forEach { account ->
             val name = account.getString("name") + " (" + account.getString("username") + ")" +
