@@ -34,6 +34,7 @@ class ReplyAudioButton(
     private val onPlay: () -> Unit = {},
     /** Playback ended: heard to the end, stopped by the listener, or failed. */
     private val onFinished: () -> Unit = {},
+    private val compactPrimary: Boolean = false,
     private val editedText: (() -> String)? = null,
 ) : FrameLayout(activity) {
     private var request = 0
@@ -43,9 +44,10 @@ class ReplyAudioButton(
 
     init {
         if (primary) {
-            layoutParams = android.widget.LinearLayout.LayoutParams(-1, -2)
-            minimumHeight = ui.dp(if (large) 76 else 64)
-            setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(12))
+            layoutParams = android.widget.LinearLayout.LayoutParams(-1, if (compactPrimary) ui.dp(56) else -2)
+            minimumHeight = ui.dp(if (compactPrimary) 56 else if (large) 76 else 64)
+            val verticalPadding = ui.dp(if (compactPrimary) 8 else 12)
+            setPadding(ui.dp(20), verticalPadding, ui.dp(20), verticalPadding)
             background = RippleDrawable(ColorStateList.valueOf(ui.coral), ui.shape(ui.coralDeep, 36), null)
         } else {
             val size = ui.dp(if (large) 64 else 48)
@@ -69,11 +71,11 @@ class ReplyAudioButton(
             // Icon and label sit inside the pill, centered together like Ui.action.
             val row = ui.row().apply { gravity = Gravity.CENTER }
             // Native play/stop glyphs fill about half their box, so a larger box matches the 28dp SVG icons of Ui.action.
-            val glyphSize = ui.dp(if (loading) 24 else 44)
+            val glyphSize = ui.dp(if (loading) 24 else if (compactPrimary) 36 else 44)
             row.addView(glyph, android.widget.LinearLayout.LayoutParams(glyphSize, glyphSize).apply {
                 if (!loading) { marginStart = -ui.dp(8); marginEnd = -ui.dp(8) }
             })
-            row.addView(ui.text(if (active) stopLabel else playLabel, if (large) 23f else 20f, true, android.graphics.Color.WHITE).apply {
+            row.addView(ui.text(if (active) stopLabel else playLabel, if (compactPrimary) 18f else if (large) 23f else 20f, true, android.graphics.Color.WHITE).apply {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(10) })
             addView(row, LayoutParams(-2, -2, Gravity.CENTER))

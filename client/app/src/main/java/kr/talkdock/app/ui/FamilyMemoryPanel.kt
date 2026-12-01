@@ -3,16 +3,21 @@ package kr.talkdock.app.ui
 import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputFilter
 import android.text.TextWatcher
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import androidx.core.view.doOnLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import kr.talkdock.app.data.Telemetry
 import kr.talkdock.app.data.ApiClient
 import kr.talkdock.app.data.ApiException
@@ -76,6 +81,12 @@ class FamilyMemoryPanel(
         filters = arrayOf(InputFilter.LengthFilter(1000))
         textSize = if (large) 23f else 18f
     }
+    private val closeKeyboard = ui.ghost(this, "키보드 닫기", if (large) 56 else 48) { hideKeyboard() }.apply {
+        tag = "memory-hide-keyboard"
+        visibility = GONE
+        layoutParams = LayoutParams(-2, -2).apply { gravity = android.view.Gravity.END; topMargin = ui.dp(8) }
+        textSize = if (large) 20f else 16f
+    }
     val searchButton = ui.button(this, "추억 찾기", height = if (large) 76 else 56) { search() }
     private val loading = ui.column(16).apply {
         visibility = GONE
@@ -94,6 +105,21 @@ class FamilyMemoryPanel(
     }
     private val login = ui.button(this, "다시 로그인하기", false, if (large) 76 else 56, onLogin).apply { visibility = GONE }
     private val result = ui.column()
+    private val keyboardLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateKeyboardVisibility() }
+    private val keyboardAnimations = mutableSetOf<WindowInsetsAnimationCompat>()
+    internal val isKeyboardAnimating get() = keyboardAnimations.isNotEmpty()
+    private val keyboardAnimation = object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+        override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+            if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) keyboardAnimations.add(animation)
+        }
+        override fun onProgress(insets: WindowInsetsCompat, runningAnimations: MutableList<WindowInsetsAnimationCompat>): WindowInsetsCompat = insets
+        override fun onEnd(animation: WindowInsetsAnimationCompat) {
+            if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
+                keyboardAnimations.remove(animation)
+                updateKeyboardVisibility()
+            }
+        }
+    }
 
     init {
         orientation = VERTICAL
@@ -137,6 +163,50 @@ class FamilyMemoryPanel(
     private fun scrollParent(): ScrollView? = generateSequence(parent as? View) { it.parent as? View }
         .filterIsInstance<ScrollView>().firstOrNull()
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnGlobalLayoutListener(keyboardLayoutListener)
+        // Observe before decor-fitting consumes the IME animation on older Android.
+        // Release this window callback together with the panel below.
+        ViewCompat.setWindowInsetsAnimationCallback(activity.window.decorView, keyboardAnimation)
+        ViewCompat.requestApplyInsets(this)
+    }
+
+    private fun updateKeyboardVisibility() {
+        // Decor-fitting windows (e.g. Android 14) consume IME insets before they reach
+        // this panel. Read the window's insets after layout without changing dispatch.
+        val visible = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        closeKeyboard.visibility = if (visible) VISIBLE else GONE
+        if (visible && !isKeyboardAnimating) closeKeyboard.doOnLayout { revealKeyboardControl() }
+    }
+
+    private fun hideKeyboard() {
+        input.clearFocus()
+        val controller = ViewCompat.getWindowInsetsController(input)
+        if (controller != null) controller.hide(WindowInsetsCompat.Type.ime())
+        else (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(input.windowToken, 0)
+    }
+
+    private fun revealKeyboardControl() {
+        // The ScrollView also scrolls its focused input while the IME resizes the viewport.
+        // Reveal the close button after the final keyboard frame, including when reopened.
+        // On small screens the field and button together can exceed the viewport height;
+        // asking to reveal both aligns the field's top and leaves the button clipped.
+        post {
+            if (isAttachedToWindow && closeKeyboard.isShown &&
+                ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+                val scroll = scrollParent() ?: return@post
+                val bounds = Rect(0, 0, closeKeyboard.width, closeKeyboard.height)
+                scroll.offsetDescendantRectToMyCoords(closeKeyboard, bounds)
+                val top = scroll.scrollY + scroll.paddingTop
+                val bottom = scroll.scrollY + scroll.height - scroll.paddingBottom
+                if (bounds.bottom > bottom) scroll.scrollTo(0, bounds.bottom - scroll.height + scroll.paddingBottom)
+                else if (bounds.top < top) scroll.scrollTo(0, (bounds.top - scroll.paddingTop).coerceAtLeast(0))
+            }
+        }
+    }
+
     fun snapshot() = Bundle().apply {
         putString("draft", input.text.toString())
         putString("question", answeredQuestion)
@@ -164,9 +234,7 @@ class FamilyMemoryPanel(
         pending = true
         error.visibility = GONE; login.visibility = GONE
         answeredQuestion = ""; answer = ""; evidence = null; result.removeAllViews()
-        input.clearFocus()
-        (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-            .hideSoftInputFromWindow(windowToken, 0)
+        hideKeyboard()
         updateControls()
         val request = ++generation
         val cancel = RequestCancellation().also { cancellation = it }
@@ -334,6 +402,9 @@ class FamilyMemoryPanel(
     }
 
     override fun onDetachedFromWindow() {
+        ViewCompat.setWindowInsetsAnimationCallback(activity.window.decorView, null)
+        keyboardAnimations.clear()
+        viewTreeObserver.removeOnGlobalLayoutListener(keyboardLayoutListener)
         cancelVoice()
         generation++
         if (pending) telemetryOperation?.stage("screen_shown", "cancelled")
