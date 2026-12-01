@@ -1967,41 +1967,76 @@ class MainActivity : ComponentActivity() {
             }
             content.addView(slider); ui.gap(content, 18)
             if (posts.isEmpty()) ui.note(content, "이날은 아직 올라온 소식이 없어요.", large)
-            ui.button(content, "오늘 이야기 보기", height = if (large) 70 else 56) { digestStory(date) }
+            ui.button(content, "오늘 이야기 보기", height = 56) { digestStory(date) }.apply {
+                tag = "digest-story-action"
+                layoutParams.height = ui.dp(56)
+            }
+            ui.gap(content, 12)
             val text = summary.optString("text")
             if (text.isNotBlank() && summary.optString("status") == "ready") {
                 content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, large,
                     playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true,
                     onPlay = { digestOperation.stage("playback_started") },
-                    onFinished = { digestOperation.stage("playback_ended") }).also { replyPreview = it })
+                    onFinished = { digestOperation.stage("playback_ended") }, compactPrimary = true).also {
+                        replyPreview = it; it.tag = "digest-listen-action"
+                    })
             } else {
-                ui.ghost(content, "오늘 이야기 듣기") { toast("하루 요약이 준비되면 들을 수 있어요.") }
+                ui.ghost(content, "오늘 이야기 듣기", 56) { toast("하루 요약이 준비되면 들을 수 있어요.") }.apply {
+                    tag = "digest-listen-action"
+                    layoutParams = LinearLayout.LayoutParams(-1, ui.dp(56))
+                }
                 ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
             }
         }
     }
 
-    /** Elderly day view: no calendar, listening first, and one step back or forward at a time. */
-    private fun elderDigest(chosen: LocalDate, summary: JSONObject, posts: List<JSONObject>, client: ApiClient,
-                            digestOperation: Telemetry.Operation) {
+    /** Shared day navigation for the elderly preview and written story. */
+    private fun elderDaySteps(parent: LinearLayout, chosen: LocalDate, select: (LocalDate) -> Unit): View {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        val day = if (chosen == today) "오늘" else "${chosen.monthValue}월 ${chosen.dayOfMonth}일"
         val steps = ui.row()
         val previous = ui.ghost(steps, "◀ 전날", 64) {
-            if (!busy) { if (tabTour == "day-previous" || tabTour == "day-listening") closeGuide(GuideEnd.SUCCESS); digest(chosen.minusDays(1).toString()) }
+            if (!busy) select(chosen.minusDays(1))
         }.apply {
             tag = "elder-day-previous"; contentDescription = "전날 이야기"
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(8) }
         }
-        ui.ghost(steps, "다음 날 ▶", 64) { if (!busy) digest(chosen.plusDays(1).toString()) }.apply {
+        ui.ghost(steps, "다음 날 ▶", 64) { if (!busy && chosen.isBefore(today)) select(chosen.plusDays(1)) }.apply {
             tag = "elder-day-next"; contentDescription = "다음 날 이야기"
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             isEnabled = chosen.isBefore(today); alpha = if (isEnabled) 1f else .4f
         }
-        content.addView(steps, LinearLayout.LayoutParams(-1, -2))
+        parent.addView(steps, LinearLayout.LayoutParams(-1, -2))
+        return previous
+    }
+
+    /** Elderly day view: browse the photos first, then listen to or read the same day's story. */
+    private fun elderDigest(chosen: LocalDate, summary: JSONObject, posts: List<JSONObject>, client: ApiClient,
+                            digestOperation: Telemetry.Operation) {
+        val day = if (chosen == LocalDate.now(ZoneId.of("Asia/Seoul"))) "오늘" else "${chosen.monthValue}월 ${chosen.dayOfMonth}일"
+        val previous = elderDaySteps(content, chosen) { picked ->
+            if (picked.isBefore(chosen) && (tabTour == "day-previous" || tabTour == "day-listening")) closeGuide(GuideEnd.SUCCESS)
+            digest(picked.toString())
+        }
         ui.gap(content, 20)
         ui.label(content, "${day}의 이야기", 26f, true).tag = "elder-day-title"
         ui.gap(content, 12)
+        if (posts.isNotEmpty()) {
+            ui.label(content, "${day} 올라온 소식 ${posts.size}개", 22f, true)
+            ui.gap(content, 8)
+            val strip = ui.row()
+            val slider = HorizontalScrollView(this).apply { tag = "elder-day-photos"; addView(strip) }
+            posts.forEach { post ->
+                val image = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.shape(ui.blush, 18); clipToOutline = true
+                    contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
+                    setOnClickListener { digestReturn = "digest"; detail(post) }
+                }
+                strip.addView(image, LinearLayout.LayoutParams(ui.dp(120), ui.dp(136)).apply { marginEnd = ui.dp(8) })
+                photoItems(post).firstOrNull()?.let { remotePhoto(image, post, it.getString("url"), thumbnail = true) }
+            }
+            content.addView(slider)
+            ui.gap(content, 20)
+        }
         val text = summary.optString("text")
         if (text.isNotBlank() && summary.optString("status") == "ready") {
             content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, true,
@@ -2023,24 +2058,9 @@ class MainActivity : ComponentActivity() {
             else -> "하루 이야기가 준비되면 들을 수 있어요."
         }, true)
         // Like the standard tab, the written day can always be opened; it explains a pending summary itself.
-        ui.button(content, "글로 읽기", false, 70) { digestStory(chosen.toString()) }
+        ui.button(content, "오늘 이야기 보기", false, 76) { digestStory(chosen.toString()) }.apply { textSize = 23f }
         // Without a summary to listen to, the tour starts at stepping back a day.
         if (tabTour == null && startTabTour("digest")) tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS)
-        if (posts.isEmpty()) return
-        ui.gap(content, 24)
-        ui.label(content, "${day} 올라온 소식 ${posts.size}개", 22f, true)
-        ui.gap(content, 8)
-        val strip = ui.row(); val slider = HorizontalScrollView(this).apply { addView(strip) }
-        posts.forEach { post ->
-            val image = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.shape(ui.blush, 18); clipToOutline = true
-                contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
-                setOnClickListener { digestReturn = "digest"; detail(post) }
-            }
-            strip.addView(image, LinearLayout.LayoutParams(ui.dp(120), ui.dp(136)).apply { marginEnd = ui.dp(8) })
-            photoItems(post).firstOrNull()?.let { remotePhoto(image, post, it.getString("url"), thumbnail = true) }
-        }
-        content.addView(slider)
     }
 
     /**
@@ -2906,19 +2926,24 @@ class MainActivity : ComponentActivity() {
         digestDate = date
         navigation("오늘의 이야기", { digest(date) }, name = "story")
         val client = api
+        val chosen = LocalDate.parse(date)
+        if (large) {
+            elderDaySteps(content, chosen) { digestStory(it.toString()) }
+            ui.gap(content, 12)
+        }
         val letter = ui.card(content, ui.paper, padding = if (large) 20 else 22, stroke = false)
         val formattedDate = runCatching { LocalDate.parse(date).format(DateTimeFormatter.ofPattern("M월 d일 EEEE", java.util.Locale.KOREAN)) }.getOrDefault(date)
         val datePicker = ui.row().apply {
-            gravity = Gravity.CENTER; minimumHeight = ui.dp(48); isClickable = true; isFocusable = true
-            contentDescription = "하루 요약 날짜 선택, $formattedDate"
+            gravity = Gravity.CENTER; minimumHeight = ui.dp(48); isClickable = !large; isFocusable = !large
+            contentDescription = if (large) formattedDate else "하루 요약 날짜 선택, $formattedDate"
             // Same calendar sheet as the header button, opened on the day being shown.
-            setOnClickListener { if (!busy) pickFeedDate() }
+            if (!large) setOnClickListener { if (!busy) pickFeedDate() }
         }
         datePicker.addView(ui.text(formattedDate, if (large) 20f else 16f, color = ui.muted).apply {
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            importantForAccessibility = if (large) View.IMPORTANT_FOR_ACCESSIBILITY_YES else View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
         val arrowSize = ui.dp(if (large) 20 else 16)
-        datePicker.addView(IconView(this, "next", ui.muted).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+        if (!large) datePicker.addView(IconView(this, "next", ui.muted).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
             LinearLayout.LayoutParams(arrowSize, arrowSize).apply { marginStart = ui.dp(6) })
         letter.addView(datePicker, LinearLayout.LayoutParams(-1, -2)); ui.gap(letter, 12)
         ui.label(letter, "오늘도, 함께", if (large) 36f else 32f, true).gravity = Gravity.CENTER
