@@ -157,18 +157,18 @@ internal class UiHarness(private val api: MockApi, room: JSONObject?, large: Boo
         }
         await { !isBusy() }
         if (has("오늘도, 함께")) test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
-        // The elderly day tab opens the written day with "글로 읽기" instead.
-        if (!has("오늘 이야기 보기") && !has("글로 읽기") && elderly() && all().none { it.tag == "main-tab:digest" }) {
+        // Both screen modes use the same label for the written day.
+        if (!has("오늘 이야기 보기") && elderly() && all().none { it.tag == "main-tab:digest" }) {
             // No assistant in the elderly screen: step back (e.g. from a post) to a page with the tabs.
             test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
-            await { has("글로 읽기") || all().any { it.tag == "main-tab:digest" } }
+            await { has("오늘 이야기 보기") || all().any { it.tag == "main-tab:digest" } }
         }
-        if (!has("오늘 이야기 보기") && !has("글로 읽기")) {
+        if (!has("오늘 이야기 보기")) {
             if (all().any { it.tag == "main-tab:digest" }) test.runOnMainSync { all().single { it.tag == "main-tab:digest" }.performClick() }
             else openAssistantOption("오늘 가족의 하루")
         }
-        await { has("오늘 이야기 보기") || has("글로 읽기") }
-        click(if (has("오늘 이야기 보기")) "오늘 이야기 보기" else "글로 읽기")
+        await { has("오늘 이야기 보기") }
+        click("오늘 이야기 보기")
     }
     fun openCurrentPost() {
         dismissHelp()
@@ -990,6 +990,14 @@ class InlinePostAudioTest {
             ui.test.runOnMainSync { ui.all().filterIsInstance<kr.talkdock.app.ui.ReplyAudioButton>().single().performClick(); assertFalse(playing(ui)) }
             ui.screenshot("reply-review-icons.png")
             assertEquals("오늘 저녁을 맛있게 먹었어요.", JSONObject(api.requests.last { it.path == "/api/speech/" }.body).getString("text"))
+            val edited = "저녁을 맛있게 먹었어. 다음에는 같이 먹자!"
+            ui.test.runOnMainSync {
+                ui.all().filterIsInstance<EditText>().single { it.contentDescription == "가족에게 전할 댓글 수정" }.setText(edited)
+                ui.all().filterIsInstance<kr.talkdock.app.ui.ReplyAudioButton>().single().performClick()
+            }
+            ui.await { playing(ui) }
+            assertEquals(edited, JSONObject(api.requests.last { it.path == "/api/speech/" }.body).getString("text"))
+            ui.test.runOnMainSync { ui.all().filterIsInstance<kr.talkdock.app.ui.ReplyAudioButton>().single().stop() }
             ui.click("다시 말하기"); ui.await { ui.has("말로 답장") }
         } }
     }

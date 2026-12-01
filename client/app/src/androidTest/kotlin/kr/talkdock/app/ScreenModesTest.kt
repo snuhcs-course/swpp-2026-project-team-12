@@ -202,7 +202,7 @@ class ScreenModesTest {
         ui.await { ui.cue("안내: 지난 날 보기") }
         ui.screenshot("elder-07-day-tour-previous.png")
         ui.test.runOnMainSync { ui.all().single { it.tag == "elder-day-previous" }.performClick() }
-        ui.await { ui.has("글로 읽기") && ui.helpVisible() && !ui.guideVisible() }
+        ui.await { ui.has("오늘 이야기 보기") && ui.helpVisible() && !ui.guideVisible() }
         // Memories: a one-tap example question first.
         tab("memories"); ui.await { ui.cue("안내: 예시로 물어보기") }
         ui.screenshot("elder-08-memory-tour-example.png")
@@ -211,14 +211,14 @@ class ScreenModesTest {
         ui.screenshot("elder-09-memory-tour-answer.png")
         ui.test.runOnMainSync { ui.all().first { it.tag == "guide-close" && it.isShown }.performClick() }
         ui.await { ui.helpVisible() && !ui.guideVisible() }
-        tab("digest"); ui.await { ui.has("글로 읽기") }
+        tab("digest"); ui.await { ui.has("오늘 이야기 보기") }
         ui.test.runOnMainSync { assertTrue(!ui.cue("안내: 오늘 하루")) }
         tab("memories"); ui.await { ui.all().any { it.tag == "memory-voice-start" } }
         ui.test.runOnMainSync { assertTrue(!ui.cue("안내: 예시로 물어보기")) }
         // The same help button replays the guide of the tab it is pressed on.
         fun help() = ui.test.runOnMainSync { ui.all().single { it.tag == "elder-help" }.performClick() }
         help(); ui.await { ui.cue("안내: 예시로 물어보기") }
-        tab("digest"); ui.await { ui.has("글로 읽기") }
+        tab("digest"); ui.await { ui.has("오늘 이야기 보기") }
         help(); ui.await { ui.cue("안내: 오늘 하루") }
         tab("home"); ui.await { ui.all().filterIsInstance<FeedPostCard>().isNotEmpty() }
         help(); ui.await { ui.cue("안내: 소식 듣기") }
