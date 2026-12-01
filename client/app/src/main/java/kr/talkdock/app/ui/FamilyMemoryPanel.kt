@@ -106,10 +106,18 @@ class FamilyMemoryPanel(
     private val login = ui.button(this, "다시 로그인하기", false, if (large) 76 else 56, onLogin).apply { visibility = GONE }
     private val result = ui.column()
     private val keyboardLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateKeyboardVisibility() }
+    private val keyboardAnimations = mutableSetOf<WindowInsetsAnimationCompat>()
+    internal val isKeyboardAnimating get() = keyboardAnimations.isNotEmpty()
     private val keyboardAnimation = object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+        override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+            if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) keyboardAnimations.add(animation)
+        }
         override fun onProgress(insets: WindowInsetsCompat, runningAnimations: MutableList<WindowInsetsAnimationCompat>): WindowInsetsCompat = insets
         override fun onEnd(animation: WindowInsetsAnimationCompat) {
-            if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) revealKeyboardControl()
+            if (animation.typeMask and WindowInsetsCompat.Type.ime() != 0) {
+                keyboardAnimations.remove(animation)
+                updateKeyboardVisibility()
+            }
         }
     }
 
@@ -169,7 +177,7 @@ class FamilyMemoryPanel(
         // this panel. Read the window's insets after layout without changing dispatch.
         val visible = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
         closeKeyboard.visibility = if (visible) VISIBLE else GONE
-        if (visible) closeKeyboard.doOnLayout { revealKeyboardControl() }
+        if (visible && !isKeyboardAnimating) closeKeyboard.doOnLayout { revealKeyboardControl() }
     }
 
     private fun hideKeyboard() {
@@ -395,6 +403,7 @@ class FamilyMemoryPanel(
 
     override fun onDetachedFromWindow() {
         ViewCompat.setWindowInsetsAnimationCallback(activity.window.decorView, null)
+        keyboardAnimations.clear()
         viewTreeObserver.removeOnGlobalLayoutListener(keyboardLayoutListener)
         cancelVoice()
         generation++

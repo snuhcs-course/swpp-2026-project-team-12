@@ -124,6 +124,13 @@ internal class UiHarness(private val api: MockApi, room: JSONObject?, large: Boo
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
     }
     fun all(view: View = activity.window.decorView): List<View> {
+        // A loading response can replace children between childCount and getChildAt.
+        // Traverse on the UI thread so every caller receives one consistent snapshot.
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            var snapshot = emptyList<View>()
+            test.runOnMainSync { snapshot = all(view) }
+            return snapshot
+        }
         fun children(root: View): List<View> = listOf(root) + if (root is ViewGroup)
             (0 until root.childCount).flatMap { children(root.getChildAt(it)) } else emptyList()
         val result = children(view).toMutableList()

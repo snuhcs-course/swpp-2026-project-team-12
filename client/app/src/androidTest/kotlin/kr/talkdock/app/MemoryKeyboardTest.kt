@@ -22,18 +22,20 @@ class MemoryKeyboardTest {
     private fun UiHarness.keyboardVisible() = ViewCompat.getRootWindowInsets(activity.window.decorView)
         ?.isVisible(WindowInsetsCompat.Type.ime()) == true
     private fun UiHarness.showKeyboard() {
+        val keyboard = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        test.runOnMainSync { panel().input.requestFocus() }
+        await { activity.hasWindowFocus() && panel().input.hasFocus() && keyboard.isActive(panel().input) }
         test.runOnMainSync {
-            val field = panel().input
-            field.requestFocus()
-            (activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
-                .showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
+            keyboard.showSoftInput(panel().input, InputMethodManager.SHOW_IMPLICIT)
         }
-        // Insets report IME visibility before the keyboard animation/layout has settled.
+        // IME visibility alone can become true while a previous frame is still visible.
+        // Wait for the real animation to finish before checking the final layout.
         try {
             await {
                 val button = closeButton()
                 val bounds = Rect()
-                keyboardVisible() && button.visibility == View.VISIBLE && button.height > 0 &&
+                keyboardVisible() && !panel().isKeyboardAnimating && !button.isLayoutRequested &&
+                    button.visibility == View.VISIBLE && button.height > 0 &&
                     button.getGlobalVisibleRect(bounds) && bounds.height() == button.height
             }
         } catch (failure: AssertionError) {
@@ -42,7 +44,7 @@ class MemoryKeyboardTest {
                 val button = closeButton()
                 val bounds = Rect()
                 val visible = button.getGlobalVisibleRect(bounds)
-                details = "ime=${keyboardVisible()}, buttonVisibility=${button.visibility}, " +
+                details = "ime=${keyboardVisible()}, animating=${panel().isKeyboardAnimating}, buttonVisibility=${button.visibility}, " +
                     "buttonHeight=${button.height}, visible=$visible, bounds=$bounds, " +
                     "windowFocus=${activity.hasWindowFocus()}, inputFocus=${panel().input.hasFocus()}, " +
                     generateSequence(button as View) { it.parent as? View }.joinToString(" -> ") {
@@ -76,7 +78,7 @@ class MemoryKeyboardTest {
             }
             ui.screenshot(if (large) "memory-keyboard-elder.png" else "memory-keyboard-standard.png")
             ui.click("키보드 닫기")
-            ui.await { !ui.keyboardVisible() && ui.closeButton().visibility == View.GONE }
+            ui.await { !ui.keyboardVisible() && !ui.panel().isKeyboardAnimating && ui.closeButton().visibility == View.GONE }
             assertEquals("memories", ui.currentScreen())
             assertEquals(draft, ui.panel().input.text.toString())
             assertFalse("Dismissing the keyboard must not run a search", api.paths().any { it.startsWith("/api/searching/") })
@@ -86,7 +88,7 @@ class MemoryKeyboardTest {
             assertFalse(ui.panel().searchButton.isEnabled)
             assertTrue(ui.closeButton().isEnabled)
             ui.click("키보드 닫기")
-            ui.await { !ui.keyboardVisible() && ui.closeButton().visibility == View.GONE }
+            ui.await { !ui.keyboardVisible() && !ui.panel().isKeyboardAnimating && ui.closeButton().visibility == View.GONE }
             assertEquals("memories", ui.currentScreen())
         } }
     }
@@ -103,7 +105,7 @@ class MemoryKeyboardTest {
             ui.test.runOnMainSync { ui.all().single { it.tag == "main-tab:memories" }.performClick() }
             ui.await { ui.all().any { it is FamilyMemoryPanel } }; ui.dismissHelp()
             ui.test.runOnMainSync { ui.panel().input.setText(question) }
-            ui.showKeyboard(); ui.click("키보드 닫기"); ui.await { !ui.keyboardVisible() }
+            ui.showKeyboard(); ui.click("키보드 닫기"); ui.await { !ui.keyboardVisible() && !ui.panel().isKeyboardAnimating }
             ui.click("추억 찾기"); ui.await { ui.has(answer) && ui.panel().searchButton.isEnabled }
             val searches = { api.requests.filter { it.path == "/api/searching/history/" } }
             assertEquals(1, searches().size)
