@@ -38,6 +38,7 @@ class CommentComposer(
         background = null
     }
     private var sending = false
+    private val saved = CommentSavedNotice(ui, large)
     private val voice = onVoice?.let { action -> ui.iconButton("mic", "말로 댓글 쓰기", action) }
     val sendButton = ui.iconButton("up", sendLabel) {
         if (!sending && input.text.isNotBlank()) onSend(input.text.toString())
@@ -55,6 +56,7 @@ class CommentComposer(
 
     init {
         orientation = VERTICAL
+        addView(saved, LayoutParams(-1, -2).apply { bottomMargin = ui.dp(6) })
         if (title.isNotBlank()) { ui.label(this, title, if (large) 20f else 16f, true); ui.gap(this, 8) }
         val size = if (large) 64 else 48
         val fieldHeight = if (compact) compactFieldHeight ?: (if (large) 112 else 88) else if (large) 224 else 184
@@ -116,11 +118,20 @@ class CommentComposer(
         sending = value
         input.isEnabled = !value
         progress.visibility = if (value && showProgress) VISIBLE else GONE
-        if (value) error.visibility = GONE
+        if (value) {
+            error.visibility = GONE
+            saved.dismiss()
+        }
         updateButton()
     }
 
+    fun showSaved() {
+        error.visibility = GONE
+        saved.show()
+    }
+
     fun showError(message: String) {
+        saved.dismiss()
         setSending(false)
         error.text = message
         error.visibility = VISIBLE

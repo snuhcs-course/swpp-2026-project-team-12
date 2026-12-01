@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
     private var sheetPostingStatus: PostingStatusView? = null
     private class CommentTarget(val postId: Int, val composer: CommentComposer, val update: (List<JSONObject>) -> Unit)
     private var commentTarget: CommentTarget? = null
+    private var pendingCommentNotice: Int? = null
     private val commentRefreshes = mutableMapOf<Int, Int>()
     private var commentRefresh = 0
     private var pendingReplyPanel: ElderReplyPanel? = null
@@ -506,6 +507,7 @@ class MainActivity : ComponentActivity() {
         dailyPanel?.let { dailyQuestionState = it.snapshot() }; dailyPanel = null; dailyEntry = null
         photoAttachmentSheet?.dismiss(); photoAttachmentSheet = null
         closeAssistantMenu(); detailCard = null; detailPostAudio = null; commentTarget = null
+        pendingCommentNotice = null
         sheetPostingStatus = null
         assistantDialog?.dismiss(); profileMenuDialog?.dismiss(); commentsDialog?.dismiss()
         // Leaving the screen ends a tab tour, and the first guide on screens it does not continue on.
@@ -1064,6 +1066,11 @@ class MainActivity : ComponentActivity() {
                 if (target != null && upload.kind == OutgoingPosts.Kind.TEXT_COMMENT) {
                     if (target.composer.input.text.toString() == upload.text) target.composer.input.setText("")
                     target.composer.setSending(false)
+                }
+                when {
+                    target != null -> target.composer.showSaved()
+                    screen == "detail" && selectedPost?.optInt("id") == postId -> pendingCommentNotice = postId
+                    screen == "home" && large -> feedCards.firstOrNull { it.post.optInt("id") == postId }?.showCommentSaved()
                 }
                 if (guideStep == GuideStep.REPLYING && selectedPost?.optInt("id") == postId) closeGuide(GuideEnd.SUCCESS)
                 refreshPostedComments(postId, scope)
@@ -2327,6 +2334,10 @@ class MainActivity : ComponentActivity() {
             val text = composer.input
             text.doAfterTextChanged { guideComment(composer) }
             commentTarget = CommentTarget(postId, composer, ::showComments)
+            if (pendingCommentNotice == postId) {
+                composer.showSaved()
+                pendingCommentNotice = null
+            }
             updatePosting()
             if (guideStep == GuideStep.REPLYING) guideComment(composer)
             if (guideStep == GuideStep.READING)
@@ -2610,16 +2621,13 @@ class MainActivity : ComponentActivity() {
                 card.hideReply(); textComment(post.getInt("id"), text)
                 finishReplyGuide(post.optInt("id"), sent = true)
             },
-            submitVoice = { draft ->
+            submitVoice = { draft, text ->
                 val scope = postingScope()
                 if (scope != null) {
                     card.hideReply(); narrator.interrupt()
                     finishReplyGuide(post.optInt("id"), sent = true)
-                    val draftId = draft.getInt("id")
-                    outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY,
-                        draft.optString("converted").ifBlank { draft.optString("recognized") }, post.getInt("id"), operation = Telemetry.resume(draft.optString("_telemetry_operation_id"), "voice_reply")) { client, _ ->
-                        client.request("replies/$draftId/send/", "POST", JSONObject())
-                    }, postingClient())
+                    enqueueVoiceComment(scope, post.getInt("id"), draft, text,
+                        Telemetry.resume(draft.optString("_telemetry_operation_id"), "voice_reply"))
                 }
             })
         if (card.reply == null) keepCommentDraft(post.getInt("id"), panel.composer)
@@ -2829,24 +2837,39 @@ class MainActivity : ComponentActivity() {
         val replyHeading = ui.row(); content.addView(replyHeading)
         replyHeading.addView(ui.text("가족에게 전할 댓글", if (large) 22f else 18f, color = ui.muted),
             LinearLayout.LayoutParams(0, -2, 1f))
-        replyHeading.addView(ReplyAudioButton(this, ui, draft.getString("converted"), api, speaker, summaries, large, onPlay = narrator::interrupt).also { replyPreview = it })
-        ui.gap(content, 8)
-        ui.note(content, draft.getString("converted"), true); ui.gap(content, 24)
+        val suggested = draft.optString("converted").ifBlank { draft.optString("recognized") }
+        val commentInput = ui.voiceCommentInput(content, suggested, large)
+        val preview = ReplyAudioButton(this, ui, suggested, api, speaker, summaries, large,
+            onPlay = narrator::interrupt, editedText = { commentInput.text.toString() })
+        replyHeading.addView(preview)
+        replyPreview = preview
         val send = ui.button(content, "가족에게 보내기", height = 76) {
             if (screen != "review") return@button
             val scope = postingScope() ?: return@button
-            val draftId = draft.getInt("id")
+            val text = commentInput.text.toString()
+            if (text.isBlank() || text.length > 2000) {
+                commentInput.error = "댓글을 1자 이상 2,000자 이하로 입력해 주세요."
+                return@button
+            }
             narrator.interrupt()
             if (guideStep == GuideStep.REPLYING) closeGuide(GuideEnd.SUCCESS)
-            outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, draft.getString("converted"),
-                post.getInt("id"), operation = voiceOperation ?: Telemetry.start("voice_reply")) { client, _ ->
-                client.request("replies/$draftId/send/", "POST", JSONObject())
-            }, postingClient())
+            enqueueVoiceComment(scope, post.getInt("id"), draft, text, voiceOperation ?: Telemetry.start("voice_reply"))
             detail(post, afterSubmit = true)
         }
         if (guideStep == GuideStep.REPLYING) showCue(send, TutorialLine.SEND_VOICE)
         ui.button(content, "다시 말하기", false, 76) { voice(post, voiceFromDetail) }
     }
+    private fun enqueueVoiceComment(scope: PostingScope, postId: Int, draft: JSONObject, text: String,
+                                    operation: Telemetry.Operation) {
+        val draftId = draft.getInt("id")
+        val suggested = draft.optString("converted").ifBlank { draft.optString("recognized") }
+        operation.stage("draft_confirmed", fields = mapOf("draft_edited" to (text != suggested)))
+        outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, text, postId,
+            operation = operation) { client, _ ->
+            client.request("replies/$draftId/send/", "POST", json("text" to text))
+        }, postingClient())
+    }
+
     /** Calendar shortcut from the main header: any past or current day opens that day's collected posts. */
     private fun pickFeedDate() {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
