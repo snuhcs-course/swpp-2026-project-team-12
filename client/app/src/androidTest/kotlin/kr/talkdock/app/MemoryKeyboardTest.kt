@@ -29,11 +29,27 @@ class MemoryKeyboardTest {
                 .showSoftInput(field, InputMethodManager.SHOW_IMPLICIT)
         }
         // Insets report IME visibility before the keyboard animation/layout has settled.
-        await {
-            val button = closeButton()
-            val bounds = Rect()
-            keyboardVisible() && button.visibility == View.VISIBLE && button.height > 0 &&
-                button.getGlobalVisibleRect(bounds) && bounds.height() == button.height
+        try {
+            await {
+                val button = closeButton()
+                val bounds = Rect()
+                keyboardVisible() && button.visibility == View.VISIBLE && button.height > 0 &&
+                    button.getGlobalVisibleRect(bounds) && bounds.height() == button.height
+            }
+        } catch (failure: AssertionError) {
+            var details = ""
+            test.runOnMainSync {
+                val button = closeButton()
+                val bounds = Rect()
+                val visible = button.getGlobalVisibleRect(bounds)
+                details = "ime=${keyboardVisible()}, buttonVisibility=${button.visibility}, " +
+                    "buttonHeight=${button.height}, visible=$visible, bounds=$bounds, " +
+                    "windowFocus=${activity.hasWindowFocus()}, inputFocus=${panel().input.hasFocus()}, " +
+                    generateSequence(button as View) { it.parent as? View }.joinToString(" -> ") {
+                        "${it.javaClass.simpleName}[top=${it.top},height=${it.height},scroll=${it.scrollY},padding=${it.paddingTop}/${it.paddingBottom}]"
+                    }
+            }
+            throw AssertionError("Keyboard close control did not become fully visible: $details", failure)
         }
     }
 
