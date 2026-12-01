@@ -25,6 +25,7 @@ import java.time.ZoneId
 class DigestPostListTest {
     private val names = listOf("정아", "아빠", "엄마", "준하", "경자", "가족")
     private var fixtureOrigin = ""
+    private val historicalDate = LocalDate.now(ZoneId.of("Asia/Seoul")).minusDays(40)
     private fun post(id: Int) = JSONObject().put("id", id).put("author_id", id)
         .put("author_name", names[id - 1]).put("relationship", "가족")
         .put("caption", "가족이 남긴 $id 번째 소식입니다. " + "오래 기억하고 싶은 하루예요. ".repeat(id))
@@ -46,7 +47,7 @@ class DigestPostListTest {
         val api = MockApi { request -> when {
             request.path == "/api/families/current/" -> jsonReply(room(77, "우리 가족"))
             request.path == "/api/posts/" -> emptyFeed()
-            request.path == "/api/digests/history/" -> jsonReply(JSONObject().put("dates", JSONArray().put("2026-10-30")))
+            request.path == "/api/digests/history/" -> jsonReply(JSONObject().put("dates", JSONArray().put("2026-10-30").put(historicalDate.toString())))
             request.path.startsWith("/api/digests/?") -> jsonReply(JSONObject().put("status", status)
                 .put("text", "[딸 - 정아] 가족과 함께 산책하며 즐거운 하루를 보냈어요.\n\n[아들 - 준하] 맛있는 저녁을 준비하고, 서로의 안부를 나눴어요.")
                 .put("posts", JSONArray((1..6).map { post(it) })))
@@ -76,7 +77,7 @@ class DigestPostListTest {
         } }
     }
 
-    @Test fun elderPhotosPrecedeActionsAndWrittenStoryStepsDaysWithoutACalendar() = server().use { api ->
+    @Test fun elderPhotosPrecedeActionsAndWrittenStoryKeepsDaySteps() = server().use { api ->
         UiHarness(api, room(77, "우리 가족"), large = true, tutorialSeen = true).use { ui ->
             val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
             val yesterday = today.minusDays(1).toString()
@@ -97,7 +98,7 @@ class DigestPostListTest {
             ui.await { ui.currentScreen() == "story" && !ui.isBusy() }
             ui.test.runOnMainSync {
                 assertFalse(ui.all().single { it.tag == "elder-day-next" }.isEnabled)
-                assertTrue(ui.all().none { it.contentDescription?.startsWith("하루 요약 날짜 선택") == true })
+                assertTrue(ui.all().single { it.tag == "digest-story-date" }.isClickable)
                 ui.all().single { it.tag == "elder-day-previous" }.performClick()
             }
             ui.await { !ui.isBusy() && api.paths().any { it == "/api/digests/?date=$yesterday" } }
@@ -111,6 +112,45 @@ class DigestPostListTest {
             assertEquals("/api/digests/?date=$yesterday", api.paths().last { it.startsWith("/api/digests/?") })
         }
     }
+    @Test fun storyCalendarJumpsToAnOlderStoryAndKeepsDayStepsInBothModes() {
+        for (large in listOf(false, true)) server().use { api ->
+            UiHarness(api, room(77, "우리 가족"), large, tutorialSeen = true).use { ui ->
+                ui.await { ui.has("첫 소식을 기다리고 있어요") }
+                ui.openDaily()
+                ui.await { ui.currentScreen() == "story" && !ui.isBusy() }
+                ui.test.runOnMainSync { ui.all().single { it.tag == "digest-story-date" }.performClick() }
+                ui.await { ui.all().any { it is kr.talkdock.app.ui.FeedCalendarSheet } }
+                repeat(2) {
+                    ui.test.runOnMainSync {
+                        if (ui.all().none { it.tag == "calendar-day:$historicalDate" }) {
+                            ui.all().single { it.contentDescription == "이전 달" }.performClick()
+                        }
+                    }
+                }
+                ui.test.runOnMainSync {
+                    val day = ui.all().single { it.tag == "calendar-day:$historicalDate" }
+                    assertTrue("A historical day with news can be selected", day.isEnabled)
+                    day.performClick()
+                }
+                ui.await {
+                    ui.currentScreen() == "story" && !ui.isBusy() &&
+                        api.paths().last { it.startsWith("/api/digests/?") } == "/api/digests/?date=$historicalDate"
+                }
+                ui.test.runOnMainSync {
+                    assertTrue(ui.all().none { it is kr.talkdock.app.ui.FeedCalendarSheet })
+                    assertTrue(ui.all().single { it.tag == "digest-story-date" }.isClickable)
+                    if (large) ui.all().single { it.tag == "elder-day-next" }.performClick()
+                }
+                val expected = if (large) historicalDate.plusDays(1) else historicalDate
+                ui.await { !ui.isBusy() && api.paths().last { it.startsWith("/api/digests/?") } == "/api/digests/?date=$expected" }
+                ui.screenshot(if (large) "digest-elder-calendar-jump.png" else "digest-standard-calendar-jump.png")
+                ui.test.runOnMainSync { ui.activity.onBackPressedDispatcher.onBackPressed() }
+                ui.await { ui.currentScreen() == "digest" && !ui.isBusy() }
+                assertEquals("/api/digests/?date=$expected", api.paths().last { it.startsWith("/api/digests/?") })
+            }
+        }
+    }
+
     private fun swipeLeft(ui: UiHarness, view: View) {
         val bounds = Rect()
         ui.test.runOnMainSync { assertTrue(view.getGlobalVisibleRect(bounds)) }

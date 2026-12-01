@@ -32,6 +32,8 @@ class FeedPostCard(
     val replyOpen get() = reply?.parent != null
     val replyInUse get() = replyOpen && reply?.inUse == true
 
+    private val commentSaved = CommentSavedNotice(ui, true)
+
     init {
         isClickable = true; isFocusable = true; contentDescription = "소식과 댓글 자세히 보기"
         setOnClickListener { open() }
@@ -88,12 +90,18 @@ class FeedPostCard(
         addView(audio, LayoutParams(-1, -2))
         if (elder) {
             addView(replySlot, LayoutParams(-1, -2))
+            addView(commentSaved, LayoutParams(-1, -2).apply { topMargin = ui.dp(10) })
             addView(comments, LayoutParams(-1, -2).apply { topMargin = ui.dp(14) })
             ui.label(comments, "가족의 댓글을 불러올게요.", 18f, color = ui.muted)
         }
     }
 
+    fun showCommentSaved() {
+        if (elder) commentSaved.show()
+    }
+
     fun showReply(panel: ElderReplyPanel) {
+        commentSaved.dismiss()
         reply = panel
         if (panel.parent !== replySlot) { (panel.parent as? LinearLayout)?.removeView(panel); replySlot.addView(panel, LayoutParams(-1, -2)) }
         commentAction?.isSelected = true

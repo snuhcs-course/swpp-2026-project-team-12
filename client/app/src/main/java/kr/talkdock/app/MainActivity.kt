@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
     private var sheetPostingStatus: PostingStatusView? = null
     private class CommentTarget(val postId: Int, val composer: CommentComposer, val update: (List<JSONObject>) -> Unit)
     private var commentTarget: CommentTarget? = null
+    private var pendingCommentNotice: Int? = null
     private val commentRefreshes = mutableMapOf<Int, Int>()
     private var commentRefresh = 0
     private var pendingReplyPanel: ElderReplyPanel? = null
@@ -506,6 +507,7 @@ class MainActivity : ComponentActivity() {
         dailyPanel?.let { dailyQuestionState = it.snapshot() }; dailyPanel = null; dailyEntry = null
         photoAttachmentSheet?.dismiss(); photoAttachmentSheet = null
         closeAssistantMenu(); detailCard = null; detailPostAudio = null; commentTarget = null
+        pendingCommentNotice = null
         sheetPostingStatus = null
         assistantDialog?.dismiss(); profileMenuDialog?.dismiss(); commentsDialog?.dismiss()
         // Leaving the screen ends a tab tour, and the first guide on screens it does not continue on.
@@ -1064,6 +1066,11 @@ class MainActivity : ComponentActivity() {
                 if (target != null && upload.kind == OutgoingPosts.Kind.TEXT_COMMENT) {
                     if (target.composer.input.text.toString() == upload.text) target.composer.input.setText("")
                     target.composer.setSending(false)
+                }
+                when {
+                    target != null -> target.composer.showSaved()
+                    screen == "detail" && selectedPost?.optInt("id") == postId -> pendingCommentNotice = postId
+                    screen == "home" && large -> feedCards.firstOrNull { it.post.optInt("id") == postId }?.showCommentSaved()
                 }
                 if (guideStep == GuideStep.REPLYING && selectedPost?.optInt("id") == postId) closeGuide(GuideEnd.SUCCESS)
                 refreshPostedComments(postId, scope)
@@ -2347,6 +2354,10 @@ class MainActivity : ComponentActivity() {
             val text = composer.input
             text.doAfterTextChanged { guideComment(composer) }
             commentTarget = CommentTarget(postId, composer, ::showComments)
+            if (pendingCommentNotice == postId) {
+                composer.showSaved()
+                pendingCommentNotice = null
+            }
             updatePosting()
             if (guideStep == GuideStep.REPLYING) guideComment(composer)
             if (guideStep == GuideStep.READING)
@@ -2630,16 +2641,13 @@ class MainActivity : ComponentActivity() {
                 card.hideReply(); textComment(post.getInt("id"), text)
                 finishReplyGuide(post.optInt("id"), sent = true)
             },
-            submitVoice = { draft ->
+            submitVoice = { draft, text ->
                 val scope = postingScope()
                 if (scope != null) {
                     card.hideReply(); narrator.interrupt()
                     finishReplyGuide(post.optInt("id"), sent = true)
-                    val draftId = draft.getInt("id")
-                    outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY,
-                        draft.optString("converted").ifBlank { draft.optString("recognized") }, post.getInt("id"), operation = Telemetry.resume(draft.optString("_telemetry_operation_id"), "voice_reply")) { client, _ ->
-                        client.request("replies/$draftId/send/", "POST", JSONObject())
-                    }, postingClient())
+                    enqueueVoiceComment(scope, post.getInt("id"), draft, text,
+                        Telemetry.resume(draft.optString("_telemetry_operation_id"), "voice_reply"))
                 }
             })
         if (card.reply == null) keepCommentDraft(post.getInt("id"), panel.composer)
@@ -2849,26 +2857,41 @@ class MainActivity : ComponentActivity() {
         val replyHeading = ui.row(); content.addView(replyHeading)
         replyHeading.addView(ui.text("가족에게 전할 댓글", if (large) 22f else 18f, color = ui.muted),
             LinearLayout.LayoutParams(0, -2, 1f))
-        replyHeading.addView(ReplyAudioButton(this, ui, draft.getString("converted"), api, speaker, summaries, large, onPlay = narrator::interrupt).also { replyPreview = it })
-        ui.gap(content, 8)
-        ui.note(content, draft.getString("converted"), true); ui.gap(content, 24)
+        val suggested = draft.optString("converted").ifBlank { draft.optString("recognized") }
+        val commentInput = ui.voiceCommentInput(content, suggested, large)
+        val preview = ReplyAudioButton(this, ui, suggested, api, speaker, summaries, large,
+            onPlay = narrator::interrupt, editedText = { commentInput.text.toString() })
+        replyHeading.addView(preview)
+        replyPreview = preview
         val send = ui.button(content, "가족에게 보내기", height = 76) {
             if (screen != "review") return@button
             val scope = postingScope() ?: return@button
-            val draftId = draft.getInt("id")
+            val text = commentInput.text.toString()
+            if (text.isBlank() || text.length > 2000) {
+                commentInput.error = "댓글을 1자 이상 2,000자 이하로 입력해 주세요."
+                return@button
+            }
             narrator.interrupt()
             if (guideStep == GuideStep.REPLYING) closeGuide(GuideEnd.SUCCESS)
-            outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, draft.getString("converted"),
-                post.getInt("id"), operation = voiceOperation ?: Telemetry.start("voice_reply")) { client, _ ->
-                client.request("replies/$draftId/send/", "POST", JSONObject())
-            }, postingClient())
+            enqueueVoiceComment(scope, post.getInt("id"), draft, text, voiceOperation ?: Telemetry.start("voice_reply"))
             detail(post, afterSubmit = true)
         }
         if (guideStep == GuideStep.REPLYING) showCue(send, TutorialLine.SEND_VOICE)
         ui.button(content, "다시 말하기", false, 76) { voice(post, voiceFromDetail) }
     }
+    private fun enqueueVoiceComment(scope: PostingScope, postId: Int, draft: JSONObject, text: String,
+                                    operation: Telemetry.Operation) {
+        val draftId = draft.getInt("id")
+        val suggested = draft.optString("converted").ifBlank { draft.optString("recognized") }
+        operation.stage("draft_confirmed", fields = mapOf("draft_edited" to (text != suggested)))
+        outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, text, postId,
+            operation = operation) { client, _ ->
+            client.request("replies/$draftId/send/", "POST", json("text" to text))
+        }, postingClient())
+    }
+
     /** Calendar shortcut from the main header: any past or current day opens that day's collected posts. */
-    private fun pickFeedDate() {
+    private fun pickFeedDate(select: (LocalDate) -> Unit = { digest(it.toString()) }) {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
         val selected = runCatching { LocalDate.parse(digestDate) }.getOrDefault(today).let { if (it.isAfter(today)) today else it }
         if (calendarDialog != null) return
@@ -2885,16 +2908,16 @@ class MainActivity : ComponentActivity() {
         }) { data ->
             val list = data.optJSONArray("dates") ?: org.json.JSONArray()
             val available = (0 until list.length()).mapNotNull { runCatching { LocalDate.parse(list.getString(it)) }.getOrNull() }.toSet()
-            showFeedCalendar(selected, today, available + today)
+            showFeedCalendar(selected, today, available + today, select)
         }
     }
 
-    private fun showFeedCalendar(selected: LocalDate, today: LocalDate, available: Set<LocalDate>) {
+    private fun showFeedCalendar(selected: LocalDate, today: LocalDate, available: Set<LocalDate>, select: (LocalDate) -> Unit) {
         if (calendarDialog != null) return
         val dialog = Dialog(this)
         calendarDialog = dialog
         dialog.setContentView(FeedCalendarSheet(this, ui, large, selected, today, available) { day ->
-            dialog.dismiss(); digest(day.toString())
+            dialog.dismiss(); select(day)
         })
         dialog.setOnDismissListener { if (calendarDialog === dialog) calendarDialog = null; updateAssistantContext() }
         dialog.show()
@@ -2934,16 +2957,17 @@ class MainActivity : ComponentActivity() {
         val letter = ui.card(content, ui.paper, padding = if (large) 20 else 22, stroke = false)
         val formattedDate = runCatching { LocalDate.parse(date).format(DateTimeFormatter.ofPattern("M월 d일 EEEE", java.util.Locale.KOREAN)) }.getOrDefault(date)
         val datePicker = ui.row().apply {
-            gravity = Gravity.CENTER; minimumHeight = ui.dp(48); isClickable = !large; isFocusable = !large
-            contentDescription = if (large) formattedDate else "하루 요약 날짜 선택, $formattedDate"
-            // Same calendar sheet as the header button, opened on the day being shown.
-            if (!large) setOnClickListener { if (!busy) pickFeedDate() }
+            gravity = Gravity.CENTER; minimumHeight = ui.dp(48); isClickable = true; isFocusable = true
+            tag = "digest-story-date"
+            contentDescription = "하루 요약 날짜 선택, $formattedDate"
+            // Keep day stepping and a direct calendar jump in both screen modes.
+            setOnClickListener { if (!busy) pickFeedDate { digestStory(it.toString()) } }
         }
         datePicker.addView(ui.text(formattedDate, if (large) 20f else 16f, color = ui.muted).apply {
-            importantForAccessibility = if (large) View.IMPORTANT_FOR_ACCESSIBILITY_YES else View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         })
         val arrowSize = ui.dp(if (large) 20 else 16)
-        if (!large) datePicker.addView(IconView(this, "next", ui.muted).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+        datePicker.addView(IconView(this, "next", ui.muted).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
             LinearLayout.LayoutParams(arrowSize, arrowSize).apply { marginStart = ui.dp(6) })
         letter.addView(datePicker, LinearLayout.LayoutParams(-1, -2)); ui.gap(letter, 12)
         ui.label(letter, "오늘도, 함께", if (large) 36f else 32f, true).gravity = Gravity.CENTER

@@ -34,7 +34,8 @@ class ReplyAudioButton(
     private val onPlay: () -> Unit = {},
     /** Playback ended: heard to the end, stopped by the listener, or failed. */
     private val onFinished: () -> Unit = {},
-    private val compactPrimary: Boolean = false
+    private val compactPrimary: Boolean = false,
+    private val editedText: (() -> String)? = null,
 ) : FrameLayout(activity) {
     private var request = 0
     private var active = false
@@ -94,6 +95,8 @@ class ReplyAudioButton(
     }
 
     private fun play() {
+        val spokenText = editedText?.invoke() ?: text
+        if (spokenText.isBlank()) return
         val operation = Telemetry.start("read_aloud")
         onPlay()
         stop(); speaker.stop()
@@ -101,7 +104,7 @@ class ReplyAudioButton(
         val token = request
         task = executor.submit {
             val result = runCatching {
-                val bytes = client.tracked(operation).speech(text)
+                val bytes = client.tracked(operation).speech(spokenText)
                 val file = File.createTempFile("reply-preview-", ".mp3", activity.cacheDir)
                 try { file.writeBytes(bytes); file } catch (error: Exception) { file.delete(); throw error }
             }

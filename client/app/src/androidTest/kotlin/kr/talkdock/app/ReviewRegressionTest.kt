@@ -990,6 +990,14 @@ class InlinePostAudioTest {
             ui.test.runOnMainSync { ui.all().filterIsInstance<kr.talkdock.app.ui.ReplyAudioButton>().single().performClick(); assertFalse(playing(ui)) }
             ui.screenshot("reply-review-icons.png")
             assertEquals("오늘 저녁을 맛있게 먹었어요.", JSONObject(api.requests.last { it.path == "/api/speech/" }.body).getString("text"))
+            val edited = "저녁을 맛있게 먹었어. 다음에는 같이 먹자!"
+            ui.test.runOnMainSync {
+                ui.all().filterIsInstance<EditText>().single { it.contentDescription == "가족에게 전할 댓글 수정" }.setText(edited)
+                ui.all().filterIsInstance<kr.talkdock.app.ui.ReplyAudioButton>().single().performClick()
+            }
+            ui.await { playing(ui) }
+            assertEquals(edited, JSONObject(api.requests.last { it.path == "/api/speech/" }.body).getString("text"))
+            ui.test.runOnMainSync { ui.all().filterIsInstance<kr.talkdock.app.ui.ReplyAudioButton>().single().stop() }
             ui.click("다시 말하기"); ui.await { ui.has("말로 답장") }
         } }
     }

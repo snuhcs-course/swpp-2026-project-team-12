@@ -149,6 +149,24 @@ class Ui(val context: Context) {
             parent.addView(this, LinearLayout.LayoutParams(-1, if (square) -2 else dp(height)))
         }
     }
+    fun savedNotice(value: String, large: Boolean): TextView =
+        text(value, if (large) 20f else 16f, true, skyDeep).apply {
+            background = shape(sage, 12)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+
+    fun voiceCommentInput(parent: LinearLayout, initial: String, large: Boolean): EditText {
+        label(parent, "글을 고치거나 이모지를 넣을 수 있어요.", if (large) 18f else 14f, color = muted)
+        gap(parent, 8)
+        return input(parent, "", "댓글 입력", multiline = true, initial = initial).apply {
+            contentDescription = "가족에게 전할 댓글 수정"
+            textSize = if (large) 23f else 18f
+            layoutParams = layoutParams.apply { height = dp(if (large) 112 else 96) }
+            filters = arrayOf(android.text.InputFilter.LengthFilter(2000))
+        }
+    }
+
     fun note(parent: LinearLayout, value: String, large: Boolean = false): TextView {
         val box = column(16).apply { background = shape(sage) }
         parent.addView(box, LinearLayout.LayoutParams(-1, -2))
