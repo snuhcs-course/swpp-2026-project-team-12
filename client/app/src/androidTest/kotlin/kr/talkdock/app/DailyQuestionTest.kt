@@ -270,8 +270,22 @@ class DailyQuestionTest {
         test.runOnMainSync { views(activity.window.decorView).filterIsInstance<EditText>().single().setText("어디로 갈까요?") }
         server.failComment.set(true); click(activity, "댓글 보내기")
         awaitUi { hasText(activity, "댓글 저장 실패 · 다시 시도해 주세요.") }
+        test.runOnMainSync {
+            assertFalse(views(activity.window.decorView).filterIsInstance<TextView>().any {
+                it.isShown && it.text == "댓글을 남겼어요"
+            })
+            val input = views(activity.window.decorView).filterIsInstance<EditText>().single()
+            assertEquals("어디로 갈까요?", input.text.toString())
+        }
         server.failDetailAfterComment.set(true)
-        click(activity, "댓글 보내기"); awaitUi { hasText(activity, "댓글 1") }
+        click(activity, "댓글 보내기")
+        awaitUi { hasText(activity, "댓글 1") && views(activity.window.decorView).filterIsInstance<TextView>().any {
+            it.isShown && it.text == "댓글을 남겼어요"
+        } }
+        screenshot(activity, "feedback-3-daily-comment-saved.png")
+        awaitUi { views(activity.window.decorView).filterIsInstance<TextView>().none {
+            it.isShown && it.text == "댓글을 남겼어요"
+        } }
         assertEquals("An accepted comment must not be resent after refresh failure", 1, server.comments.length())
         assertEquals("어디로 갈까요?", server.comments.getJSONObject(0).getString("text"))
         test.runOnMainSync { assertTrue(hasText(activity, "나")); assertFalse(hasText(activity, "나 · 나")) }

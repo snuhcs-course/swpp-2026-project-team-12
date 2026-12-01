@@ -309,7 +309,14 @@ class DailyQuestionPanel(
                             }
                         }
                     }, { updated ->
-                        question = updated; commentDraft = ""; onSeen(updated); hideKeyboard(); render()
+                        question = updated; commentDraft = ""
+                        onSeen(updated); hideKeyboard(); render()
+                        composer?.let { field ->
+                            field.showSaved()
+                            field.post {
+                                field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height), false)
+                            }
+                        }
                     }, ApiFailureMessages.Task.DAILY_COMMENT, { message -> composer?.showError(message) })
                 }
             }

@@ -245,6 +245,65 @@ class UatPostInteractionsTest {
         } }
     }
 
+    @Test fun editedVoiceReplySurvivesRetryAndShowsConfirmationAfterSuccess() {
+        val converted = "공원 산책 즐거웠겠다!"
+        val edited = "산책 즐거웠겠다! 다음엔 같이 가자 😊"
+        val received = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val attempts = AtomicInteger()
+        val sent = java.util.concurrent.atomic.AtomicBoolean()
+        server { request -> when {
+            request.path.endsWith("/transcribe/") -> jsonReply(JSONObject().put("recognized", "산책 즐거웠겠다"))
+            request.path.endsWith("/prepare/") -> jsonReply(JSONObject().put("id", 55)
+                .put("recognized", "산책 즐거웠겠다").put("converted", converted))
+            request.path.endsWith("/send/") -> {
+                received.add(JSONObject(request.body).getString("text"))
+                if (attempts.incrementAndGet() == 1) jsonReply(JSONObject(), 503)
+                else { sent.set(true); jsonReply(JSONObject().put("id", 42)) }
+            }
+            request.path.matches(Regex("/api/posts/[0-9]+/")) -> jsonReply(post().put("caption", "오늘 공원에서 산책했어요.")
+                .put("comments", JSONArray().apply {
+                    if (sent.get()) put(JSONObject().put("id", 42).put("author_name", "나")
+                        .put("relationship", "나").put("text", edited))
+                }))
+            else -> null
+        } }.use { api -> UiHarness(api, room(1, "우리 가족"), tutorialSeen = true).use { ui ->
+            ui.test.uiAutomation.grantRuntimePermission(ui.activity.packageName, Manifest.permission.RECORD_AUDIO)
+            ui.test.uiAutomation.grantRuntimePermission(ui.activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
+            ui.openCurrentPost(); tap(ui, "말로 댓글 쓰기")
+            ui.await { ui.has("버튼을 누르고 말씀해 주세요") }
+            tap(ui, "말하기 시작"); ui.await { ui.has("듣고 있어요") }; Thread.sleep(900)
+            tap(ui, "말하기 마치기")
+            ui.await { ui.has("답장 확인") }
+            ui.test.runOnMainSync {
+                val input = ui.all().filterIsInstance<android.widget.EditText>()
+                    .single { it.contentDescription == "가족에게 전할 댓글 수정" }
+                assertEquals(converted, input.text.toString())
+                input.setText(edited)
+            }
+            ui.screenshot("feedback-1-voice-comment.png")
+            ui.click("가족에게 보내기")
+            ui.await { ui.has("다시 시도") }
+            ui.test.runOnMainSync {
+                assertFalse(ui.all().filterIsInstance<android.widget.TextView>().any {
+                    it.isShown && it.text == "댓글을 남겼어요"
+                })
+            }
+            ui.click("다시 시도")
+            ui.await { ui.has(edited) && ui.all().filterIsInstance<android.widget.TextView>().any {
+                it.isShown && it.text == "댓글을 남겼어요"
+            } }
+            val savedNotice = { ui.all().filterIsInstance<android.widget.TextView>().single { it.text == "댓글을 남겼어요" } }
+            val firstSeen = android.os.SystemClock.uptimeMillis()
+            assertEquals(listOf(edited, edited), received.toList())
+            ui.screenshot("feedback-3-post-comment-saved.png")
+            android.os.SystemClock.sleep((2_000L - (android.os.SystemClock.uptimeMillis() - firstSeen)).coerceAtLeast(0))
+            ui.test.runOnMainSync { assertTrue(savedNotice().isShown) }
+            ui.await(4_000) { !savedNotice().isShown }
+            assertTrue(android.os.SystemClock.uptimeMillis() - firstSeen >= 2_750)
+            ui.test.runOnMainSync { assertTrue(ui.has(edited)) }
+        } }
+    }
+
     @Test fun voiceReplyWaitsForStartAndRerecordReturnsToIdle() {
         server { r -> when {
             r.path.endsWith("/transcribe/") -> jsonReply(JSONObject().put("recognized", "잘 먹었어"))
