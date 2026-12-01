@@ -508,6 +508,42 @@ class DailyQuestionTest {
         assertNull(server.answer)
     }
 
+    @Test fun savedAnswerConfirmsSuccessAndOnlyReopensTheEditorOnRequest() = withApp { activity, server ->
+        val answer = "할머니와 산책하고 싶어요."
+        click(activity, "오늘의 질문")
+        awaitUi { hasText(activity, "가족 답변 1") }
+        click(activity, "밖에서 산책")
+        test.runOnMainSync { editor(activity).setText(answer) }
+
+        server.failAnswer.set(true)
+        click(activity, "오늘의 질문 답변 저장")
+        awaitUi { hasText(activity, "답변 저장 실패 · 다시 시도해 주세요.") }
+        test.runOnMainSync {
+            assertFalse(hasText(activity, "답변을 남겼어요"))
+            assertEquals(answer, editor(activity).text.toString())
+        }
+
+        click(activity, "오늘의 질문 답변 저장")
+        awaitUi { hasText(activity, "답변을 남겼어요") && hasText(activity, answer) }
+        test.runOnMainSync {
+            assertFalse(views(activity.window.decorView).any { it.contentDescription == "오늘의 질문 답변 입력" })
+        }
+        assertEquals(answer, server.answer!!.getString("text"))
+        screenshot(activity, "daily-answer-pr-saved.png")
+
+        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        awaitUi { views(activity.window.decorView).any { it is kr.talkdock.app.ui.FeedPostCard } }
+        click(activity, "오늘의 질문")
+        awaitUi { hasText(activity, answer) }
+        test.runOnMainSync {
+            assertFalse(hasText(activity, "답변을 남겼어요"))
+            assertFalse(views(activity.window.decorView).any { it.contentDescription == "오늘의 질문 답변 입력" })
+        }
+        click(activity, "내 답변 수정")
+        awaitUi { views(activity.window.decorView).any { it.contentDescription == "오늘의 질문 답변 입력" } }
+        test.runOnMainSync { assertEquals(answer, editor(activity).text.toString()) }
+    }
+
     @Test fun newTodaysQuestionDoesNotReceivePreviousQuestionsDraft() = withApp { activity, server ->
         click(activity, "오늘의 질문"); awaitUi { hasText(activity, "가족 답변 1") }
         click(activity, "집에서 쉬기")

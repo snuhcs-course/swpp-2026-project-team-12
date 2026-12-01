@@ -38,6 +38,7 @@ class DailyQuestionPanel(
     private var source = restored?.getString("source") ?: "text"
     private var draftText = restored?.getString("draftText").orEmpty()
     private var commentDraft = restored?.getString("commentDraft").orEmpty()
+    private var answerSaved = false
     private var input: EditText? = null
     private var composer: CommentComposer? = null
     private var error: TextView? = null
@@ -116,6 +117,7 @@ class DailyQuestionPanel(
     private var answerCompleted = false
 
     private fun load(id: Int? = null) {
+        answerSaved = false
         resetViews(); ui.label(this, "질문을 불러오고 있어요.", bodySize, color = ui.muted)
         request({ api.tracked(answerOperation).request(if (id == null) "daily-questions/today/" else "daily-questions/$id/") }, { data ->
             question = data
@@ -254,10 +256,18 @@ class DailyQuestionPanel(
             ui.gap(card, 6); renderChoices(card, data)
         }
         if (editing) { ui.gap(card, 12); renderEditor(card, data) } else {
+            if (answerSaved) {
+                ui.gap(card, 10)
+                ui.note(card, "답변을 남겼어요", large).apply {
+                    setTypeface(ui.font, android.graphics.Typeface.BOLD)
+                    accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+                }
+                ui.gap(card, 10)
+            }
             val ownRow = ui.row()
             ownRow.addView(ui.text("내 답변" + mine?.let { choiceLabel(it) }.orEmpty().takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
                 if (large) 19f else 14f, true, ui.skyDeep), LayoutParams(0, -2, 1f))
-            textAction(ownRow, "내 답변 수정") { capture(); editing = true; render() }.text = "수정"
+            textAction(ownRow, "내 답변 수정") { capture(); answerSaved = false; editing = true; render() }.text = "수정"
             card.addView(ownRow)
             if (data.getString("kind") in listOf("text", "tier")) mine?.let { renderAnswer(card, it) }
             else mine?.optString("text")?.takeIf { it.isNotBlank() }?.let { ui.label(card, it, bodySize) }
@@ -376,7 +386,7 @@ class DailyQuestionPanel(
                     .put("text", draftText).put("tiers", tiers).put("source", source)
                 request({ api.tracked(answerOperation).request("daily-questions/${data.getInt("id")}/answer/", "PUT", payload) }, { updated ->
                     answerOperation.stage("server_saved")
-                    question = updated; editing = false
+                    question = updated; editing = false; answerSaved = true
                     otherText = objects(updated, "answers").firstOrNull { it.optInt("author_id") == userId }?.optString("other_text").orEmpty()
                     onSeen(updated); hideKeyboard(); render()
                     val completedOperation = answerOperation
