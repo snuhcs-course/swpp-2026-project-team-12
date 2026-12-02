@@ -12,9 +12,12 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class BugReportTest {
     private val family = room(1, "신고 테스트 가족")
+    private companion object { const val FORM_HEADING = "어떤 문제가 있었는지 알려 주세요.\n개발팀이 읽고 고칠게요." }
 
+    /** Exact text only: findAccessibilityNodeInfosByText also matches "지금 화면을 함께 보내기" for "보내기". */
     private fun UiHarness.node(text: String): AccessibilityNodeInfo? =
-        test.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull()
+        test.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)
+            ?.firstOrNull { it.text?.toString() == text }
 
     private fun UiHarness.reportForm(): AccessibilityNodeInfo? = test.uiAutomation.rootInActiveWindow
         ?.let { root -> generateSequence(listOf(root)) { level -> level.flatMap { n -> (0 until n.childCount).mapNotNull(n::getChild) }.ifEmpty { null } }
@@ -29,7 +32,7 @@ class BugReportTest {
             ui.await { ui.has("첫 소식을 기다리고 있어요") }
             ui.openSettings()
             ui.click("문제 신고하기")
-            ui.await { ui.node("어떤 문제가 있었는지 알려 주세요.") != null && ui.reportForm() != null }
+            ui.await { ui.node(FORM_HEADING) != null && ui.reportForm() != null }
             assertNotNull("The screenshot is offered, unticked", ui.node("지금 화면을 함께 보내기"))
             ui.screenshot("bug-report-form.png")
 
@@ -43,7 +46,7 @@ class BugReportTest {
             })
             ui.node("보내기")!!.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             ui.await { api.requests.any { it.path == "/api/reports/" && it.method == "POST" } }
-            ui.await { ui.node("어떤 문제가 있었는지 알려 주세요.") == null }  // the form closes after sending
+            ui.await { ui.node(FORM_HEADING) == null }  // the form closes after sending
             val sent = api.requests.single { it.path == "/api/reports/" }
             assertTrue(sent.body.contains(description))
             assertTrue(sent.body.contains("\"screen\":\"members\"") && sent.body.contains("\"source\":\"settings\""))
