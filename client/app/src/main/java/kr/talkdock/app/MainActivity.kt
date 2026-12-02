@@ -1298,11 +1298,11 @@ class MainActivity : ComponentActivity() {
             typeface = ui.font; setHintTextColor(ui.hintGray)
         }
         val confirmationError = inputError(confirmation)
-        ui.label(content, "성별 (필수)", 16f, true)
+        ui.label(content, "성별 (필수)", 16f, true); ui.gap(content, 8)  // same title gap as ui.input
         val genders = Spinner(this)
         genders.contentDescription = "성별 (필수)"
         genders.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("성별을 선택해 주세요", "남성", "여성"))
-        content.addView(genders, LinearLayout.LayoutParams(-1, ui.dp(56)))
+        addBoxedSpinner(content, genders)
         ui.gap(content)
         val voice = voicePicker(apiClient(), "소식을 읽어 줄 목소리 (선택)", null, registering = true)
         val elderChoice = CheckBox(this).apply { text = "어르신 화면으로 시작하기"; textSize = 18f; typeface = ui.font; minHeight = ui.dp(48) }
@@ -1985,15 +1985,10 @@ class MainActivity : ComponentActivity() {
             content.addView(FeedCalendarSheet(this, ui, large, chosen, LocalDate.now(ZoneId.of("Asia/Seoul")), days,
                 allowEmptyDays = true) { picked -> digest(picked.toString()) })
             ui.gap(content, 20); ui.label(content, "${chosen.monthValue}월 ${chosen.dayOfMonth}일의 소식", 22f, true)
+            ui.gap(content, 12)  // the thumbnails would otherwise touch the heading
             val strip = ui.row(); val slider = HorizontalScrollView(this).apply { addView(strip) }
             posts.forEach { post ->
-                val image = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.shape(ui.blush, 18); clipToOutline = true
-                    contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
-                    setOnClickListener { digestReturn = "digest"; detail(post) }
-                }
-                strip.addView(image, LinearLayout.LayoutParams(ui.dp(108), ui.dp(122)).apply { marginEnd = ui.dp(8) })
-                photoItems(post).firstOrNull()?.let { remotePhoto(image, post, it.getString("url"), thumbnail = true) }
+                strip.addView(dayThumbnail(post), LinearLayout.LayoutParams(ui.dp(108), ui.dp(122)).apply { marginEnd = ui.dp(8) })
             }
             content.addView(slider); ui.gap(content, 18)
             if (posts.isEmpty()) ui.note(content, "이날은 아직 올라온 소식이 없어요.", large)
@@ -2019,6 +2014,35 @@ class MainActivity : ComponentActivity() {
                 ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
             }
         }
+    }
+
+    /**
+     * One post in the day screen's thumbnail row. A post without photos shows its author's name, the same
+     * way the written story's tiles do, instead of an empty box.
+     */
+    private fun dayThumbnail(post: JSONObject): View = FrameLayout(this).apply {
+        background = ui.shape(ui.blush, 18); clipToOutline = true
+        contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
+        setOnClickListener { digestReturn = "digest"; detail(post) }
+        val photo = photoItems(post).firstOrNull()
+        if (photo != null) {
+            val image = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(image, FrameLayout.LayoutParams(-1, -1))
+            remotePhoto(image, post, photo.getString("url"), thumbnail = true)
+        } else addView(ui.text(post.optString("author_name").takeLast(2), if (large) 24f else 20f, true).apply {
+            gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /** A spinner in the same bordered box as ui.input, keeping the spinner's own dropdown arrow. */
+    private fun addBoxedSpinner(parent: LinearLayout, spinner: Spinner) {
+        val frame = FrameLayout(this).apply {
+            background = ui.shape(Color.WHITE, stroke = true); setPadding(ui.dp(8), 0, ui.dp(4), 0)
+        }
+        frame.addView(spinner, FrameLayout.LayoutParams(-1, -1))
+        parent.addView(frame, LinearLayout.LayoutParams(-1, ui.dp(56)))
     }
 
     /** Shared day navigation for the elderly preview and written story. */
@@ -2057,13 +2081,7 @@ class MainActivity : ComponentActivity() {
             val strip = ui.row()
             val slider = HorizontalScrollView(this).apply { tag = "elder-day-photos"; addView(strip) }
             posts.forEach { post ->
-                val image = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.shape(ui.blush, 18); clipToOutline = true
-                    contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
-                    setOnClickListener { digestReturn = "digest"; detail(post) }
-                }
-                strip.addView(image, LinearLayout.LayoutParams(ui.dp(120), ui.dp(136)).apply { marginEnd = ui.dp(8) })
-                photoItems(post).firstOrNull()?.let { remotePhoto(image, post, it.getString("url"), thumbnail = true) }
+                strip.addView(dayThumbnail(post), LinearLayout.LayoutParams(ui.dp(120), ui.dp(136)).apply { marginEnd = ui.dp(8) })
             }
             content.addView(slider)
             ui.gap(content, 20)
@@ -2089,6 +2107,7 @@ class MainActivity : ComponentActivity() {
             else -> "하루 이야기가 준비되면 들을 수 있어요."
         }, true)
         // Like the standard tab, the written day can always be opened; it explains a pending summary itself.
+        ui.gap(content, 12)  // the beige note and this beige button would otherwise read as one block
         ui.button(content, "오늘 이야기 보기", false, 76) { digestStory(chosen.toString()) }.apply { textSize = 23f }
         // Without a summary to listen to, the tour starts at stepping back a day.
         if (tabTour == null && startTabTour("digest")) tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS)
@@ -2896,7 +2915,7 @@ class MainActivity : ComponentActivity() {
         navigation("답장 확인", { voice(post, voiceFromDetail) }, name = "review")
         heading("이렇게 전할까요?", "보내기를 누르면 가족 모두가 볼 수 있어요.")
         author(content, post); postPhotos(content, post); ui.gap(content, 24)
-        if (post.optString("caption").isNotBlank()) ui.note(content, post.getString("caption"), large)
+        if (post.optString("caption").isNotBlank()) { ui.note(content, post.getString("caption"), large); ui.gap(content, 20) }
         ui.label(content, "내가 한 말", 18f, color = ui.muted); ui.gap(content, 8)
         ui.note(content, draft.getString("recognized"), true); ui.gap(content, 24)
         val replyHeading = ui.row(); content.addView(replyHeading)
@@ -3097,6 +3116,7 @@ class MainActivity : ComponentActivity() {
         name.filters = arrayOf(android.text.InputFilter.LengthFilter(40))
         val voice = voicePicker(api, "소식을 읽어 줄 목소리", account.optString("tts_voice"))
         ui.label(content, "비밀번호를 바꿀 때만 아래 두 칸을 입력해 주세요. 변경하면 다른 기기에서는 다시 로그인해야 해요.", 17f, color = ui.muted)
+        ui.gap(content, 12)  // the hint and the next field title would otherwise touch
         val current = ui.input(content, "현재 비밀번호", "변경할 때만 입력", password = true)
         val replacement = ui.input(content, "새 비밀번호", "숫자를 포함한 10자 이상", password = true).apply { typeface = ui.font; setHintTextColor(ui.hintGray) }
         ui.button(content, "수정 내용 저장하기") {
@@ -3127,8 +3147,9 @@ class MainActivity : ComponentActivity() {
         val box = ui.column().apply { visibility = View.GONE }
         ui.label(box, title, if (registering) 16f else 18f, true)
         val note = if (registering) ui.label(box, "", 15f, color = ui.muted) else null
+        ui.gap(box, 8)  // same title gap as ui.input
         val spinner = Spinner(this).apply { contentDescription = title }
-        box.addView(spinner, LinearLayout.LayoutParams(-1, ui.dp(56)))
+        addBoxedSpinner(box, spinner)
         var keys = emptyList<String>()
         val status = ui.label(box, "", 17f, color = ui.muted).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE

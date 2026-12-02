@@ -23,6 +23,7 @@ class ApiFailureMessagesTest {
         assertEquals("소식 내용을 확인해 주세요", ApiFailureMessages.actionTitle("post", 400))
         assertEquals("내 자리를 다시 선택해 주세요", ApiFailureMessages.actionTitle("tree", 400))
         assertEquals("아이디와 비밀번호를 확인해 주세요", ApiFailureMessages.actionTitle("login", 400))
+        assertEquals("아이디와 비밀번호를 확인해 주세요", ApiFailureMessages.actionTitle("login", 401))
     }
 
     @Test fun connectionTimeoutAndGenericServerFailuresAreClassified() {

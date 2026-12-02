@@ -81,18 +81,23 @@ class BugReportDialog(
         page.addView(input, LinearLayout.LayoutParams(-1, -2))
         ui.gap(page, 16)
         if (screenshot != null) {
-            page.addView(attach)
+            // The preview sits beside the checkbox and its notice, so ticking the box adds little height
+            // and 보내기 stays on the first screen, also with large text.
+            val row = ui.row().apply { gravity = Gravity.TOP }
+            val left = ui.column()
+            left.addView(attach)
+            ui.gap(left, 4)
+            ui.label(left, "화면에 가족 사진이나 글이 보이면 그대로 전송돼요.", if (large) 18f else 14f, color = ui.muted)
+            row.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
             val preview = ImageView(activity).apply {
                 setImageBitmap(screenshot); adjustViewBounds = true; visibility = View.GONE
+                maxHeight = ui.dp(if (large) 150 else 130)
                 contentDescription = "함께 보낼 화면"
-                background = ui.shape(ui.paper, 12, stroke = true); setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+                background = ui.shape(ui.paper, 8, stroke = true); setPadding(ui.dp(3), ui.dp(3), ui.dp(3), ui.dp(3))
             }
-            page.addView(preview, LinearLayout.LayoutParams(ui.dp(if (large) 180 else 140), -2).apply {
-                gravity = Gravity.CENTER_HORIZONTAL; topMargin = ui.dp(8)
-            })
+            row.addView(preview, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(12) })
+            page.addView(row, LinearLayout.LayoutParams(-1, -2))
             attach.setOnCheckedChangeListener { _, checked -> preview.visibility = if (checked) View.VISIBLE else View.GONE }
-            ui.gap(page, 8)
-            ui.label(page, "화면에 가족 사진이나 글이 보이면 그대로 전송돼요.", if (large) 18f else 14f, color = ui.muted)
             ui.gap(page, 20)
         }
         ui.label(page, "앱 버전, 휴대폰 종류, 최근 오류 기록이 함께 전송돼요. 개발팀만 볼 수 있어요.",
