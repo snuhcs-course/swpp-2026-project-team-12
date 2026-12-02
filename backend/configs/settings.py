@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     "apps.searching",
     "apps.notifications.apps.NotificationsConfig",
     "apps.telemetry",
+    "apps.reports",
 ]
 MIDDLEWARE = ["integrations.telemetry.RequestMiddleware"]
 ROOT_URLCONF = "configs.urls"

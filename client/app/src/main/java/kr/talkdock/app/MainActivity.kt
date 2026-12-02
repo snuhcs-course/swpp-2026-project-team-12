@@ -44,6 +44,7 @@ import kr.talkdock.app.ui.FeedCalendarSheet
 import kr.talkdock.app.ui.CommentComposer
 import kr.talkdock.app.ui.CommentSheetView
 import kr.talkdock.app.ui.ElderReplyPanel
+import kr.talkdock.app.ui.BugReportDialog
 import kr.talkdock.app.ui.PostQuestionPanel
 import kr.talkdock.app.ui.FamilyMemoryPanel
 import kr.talkdock.app.ui.FloatingAssistantView
@@ -89,6 +90,8 @@ class MainActivity : ComponentActivity() {
     private var recorder: Recorder? = null
     private var recording: File? = null
     private val network = Executors.newSingleThreadExecutor()
+    // Its own queue, so a report still goes out while a slow request holds `network`.
+    private val reportSender = Executors.newSingleThreadExecutor()
     // Slow AI explanations must not queue ordinary comment requests behind them.
     private val summaries = Executors.newFixedThreadPool(2)
     private val questions = Executors.newFixedThreadPool(2)
@@ -438,7 +441,7 @@ class MainActivity : ComponentActivity() {
         assistantDialog?.dismiss(); profileMenuDialog?.dismiss(); calendarDialog?.dismiss(); commentsDialog?.dismiss()
         stopPostAudio(); replyPreview?.stop(); summaries.shutdownNow(); questions.shutdownNow(); feedComments.shutdownNow(); feedUpdates.shutdownNow()
         voiceSamples.shutdownNow(); sampleCache.clear()
-        speaker.close(); recorder?.close(); recording?.delete(); network.shutdownNow(); imageLoader.close()
+        speaker.close(); recorder?.close(); recording?.delete(); network.shutdownNow(); reportSender.shutdownNow(); imageLoader.close()
         super.onDestroy()
     }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -493,6 +496,7 @@ class MainActivity : ComponentActivity() {
             else dialog.setMessage(failure?.body ?: (ApiFailureMessages.UNEXPECTED + "\n" + task.next))
                 .setPositiveButton("다시 열기") { _, _ -> pendingPush = data; openPushIfReady() }
                 .setNegativeButton("닫기", null)
+                .setNeutralButton("문제 신고") { _, _ -> openBugReport("notification_error", failure) }
             dialog.show()
             true
         }) { (target, post) ->
@@ -999,6 +1003,7 @@ class MainActivity : ComponentActivity() {
                             ui.art(content, "grandchild_sad", 180); ui.gap(content, 20)
                             heading(failure?.title ?: "잠시 이용이 어려워요", message)
                             ui.button(content, "다시 연결하기") { recreate() }
+                            ui.ghost(content, "문제 신고하기") { openBugReport("room_sync_error", failure) }
                             return@runOnUiThread
                         }
                         val title = when {
@@ -1007,7 +1012,8 @@ class MainActivity : ComponentActivity() {
                             else -> ApiFailureMessages.actionTitle(screen, error.status)
                         }
                         AlertDialog.Builder(this).setTitle(title).setMessage(message)
-                            .setPositiveButton("확인", null).show()
+                            .setPositiveButton("확인", null)
+                            .setNeutralButton("문제 신고") { _, _ -> openBugReport("error_dialog", failure) }.show()
                     }
                 })
                 root.post { openPushIfReady() }
@@ -1355,6 +1361,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         ui.button(content, "새 계정 만들기", false) { register() }
+        ui.gap(content, 8)
+        // Testers stuck before signing in can still report; the server accepts reports without a login.
+        ui.ghost(content, "로그인이 안 되나요? 문제 신고하기") { openBugReport("login") }
     }
     private fun create() {
         navigation("우리 가족 방", { roomChoice() }, name = "create")
@@ -2006,6 +2015,7 @@ class MainActivity : ComponentActivity() {
                     tag = "digest-listen-action"
                     layoutParams = LinearLayout.LayoutParams(-1, ui.dp(56))
                 }
+                ui.gap(content, 12)
                 ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
             }
         }
@@ -2207,20 +2217,22 @@ class MainActivity : ComponentActivity() {
         hideFeedNotice()
         val body = (assistantViewport as? SwipeRefreshLayout) ?: return
         val cause = ApiFailureMessages.cause(error)?.line ?: (error as? ApiException)?.message ?: ApiFailureMessages.UNEXPECTED
-        val notice = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; tag = "feed-refresh-notice"
+        // Stacked, not one row: beside a button and the close icon the text would be squeezed to a narrow
+        // column of many lines, especially in large-text mode.
+        val notice = ui.column().apply {
+            tag = "feed-refresh-notice"
             background = ui.shape(ui.blush, 16)
-            setPadding(ui.dp(14), ui.dp(10), ui.dp(6), ui.dp(10))
+            setPadding(ui.dp(16), ui.dp(8), ui.dp(4), ui.dp(14))
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        val text = ui.column()
-        ui.label(text, task.title, if (large) 19f else 16f, true)
-        ui.label(text, cause, if (large) 17f else 14f, color = ui.muted)
-        notice.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-        notice.addView(ui.ghost(LinearLayout(this), "다시 불러오기", if (large) 56 else 44) { home(body) }.apply {
-            (parent as? android.view.ViewGroup)?.removeView(this)
-        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.dp(8) })
-        notice.addView(ui.iconButton("close", "안내 닫기") { hideFeedNotice() })
+        val top = ui.row()
+        top.addView(ui.text(task.title, if (large) 20f else 16f, true), LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(ui.iconButton("close", "안내 닫기") { hideFeedNotice() })
+        notice.addView(top)
+        notice.addView(ui.text(cause, if (large) 18f else 14f, color = ui.muted),
+            LinearLayout.LayoutParams(-1, -2).apply { marginEnd = ui.dp(12) })
+        ui.ghost(notice, "다시 불러오기", if (large) 56 else 44) { home(body) }.layoutParams =
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(12); marginEnd = ui.dp(12) }
         page.addView(notice, page.indexOfChild(body), LinearLayout.LayoutParams(-1, -2).apply {
             marginStart = ui.dp(16); marginEnd = ui.dp(16); bottomMargin = ui.dp(4)
         })
@@ -2231,12 +2243,31 @@ class MainActivity : ComponentActivity() {
         feedNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }; feedNotice = null
     }
 
+    /** Opens 문제 신고 over the current screen; [source] says where from, [failure] the error it came with. */
+    private fun openBugReport(source: String, failure: ApiFailureMessages.Failure? = null) {
+        if (isDestroyed || isFinishing) return
+        val shot = runCatching { captureScreen() }.getOrNull()  // offered only; sent when the tester ticks the box
+        BugReportDialog(this, ui, large, { if (session != null) api else apiClient() }, reportSender,
+            screen = screen, source = source, failure = failure, screenshot = shot).show()
+    }
+
+    /** The activity's own window at most 720 px wide; dialogs on top are separate windows and are not included. */
+    private fun captureScreen(): Bitmap? {
+        val view = window.decorView.rootView
+        if (view.width == 0 || view.height == 0) return null
+        val scale = minOf(1f, 720f / view.width)
+        val bitmap = Bitmap.createBitmap((view.width * scale).toInt(), (view.height * scale).toInt(), Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bitmap).apply { scale(scale, scale); view.draw(this) }
+        return bitmap
+    }
+
     private fun feedError(message: String) {
         content.removeAllViews()
         ui.art(content, "grandchild_sad", 180); ui.gap(content, 20)
         heading("소식을 불러오지 못했어요", message)
         ui.button(content, "다시 불러오기") { home() }
         ui.button(content, "가족방으로", false) { roomChoice() }
+        ui.ghost(content, "문제 신고하기") { openBugReport("feed_error") }
     }
     private fun photoItems(post: JSONObject): List<JSONObject> {
         post.optJSONArray("images")?.let { return objects(it).filter { image -> image.optString("url").isNotBlank() } }
@@ -3258,6 +3289,7 @@ class MainActivity : ComponentActivity() {
                     }, parts[0].toInt(), parts[1].toInt(), true).show()
                 }
             }
+            ui.button(content, "문제 신고하기", false) { openBugReport("settings") }
             ui.button(content, "로그아웃", false) {
                 val client = api
                 async({ client.request("accounts/logout/", "POST", JSONObject()) }, task = ApiFailureMessages.Task.LOGOUT) {
