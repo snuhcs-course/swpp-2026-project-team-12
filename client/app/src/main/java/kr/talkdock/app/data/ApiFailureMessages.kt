@@ -125,7 +125,8 @@ object ApiFailureMessages {
     }
 
     fun actionTitle(screen: String, status: Int, connection: Boolean = false, timedOut: Boolean = false): String = when {
-        status == 401 -> "다시 로그인해 주세요"
+        // On the login screen a 401 means a wrong ID or password, not an expired session.
+        status == 401 && screen != "login" -> "다시 로그인해 주세요"
         timedOut || status in 500..599 || status == 408 -> "잠시 후 다시 시도해 주세요"
         connection -> "인터넷 연결을 확인해 주세요"
         screen == "voice" -> "다시 말해 주세요"

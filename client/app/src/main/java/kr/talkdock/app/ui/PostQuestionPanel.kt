@@ -151,9 +151,10 @@ class PostQuestionPanel(
                             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                         }
                     } else {
-                        ui.label(dialogue, "나의 질문", if (large) 20f else 16f, true)
-                        ui.note(dialogue, question, large)
+                        ui.label(dialogue, "나의 질문", if (large) 20f else 16f, true); ui.gap(dialogue, 8)
+                        ui.note(dialogue, question, large); ui.gap(dialogue, 16)
                         ui.label(dialogue, "AI 답변", if (large) 20f else 16f, true, ui.skyDeep).also {
+                            ui.gap(dialogue, 8)
                             ui.note(dialogue, answer, large).accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                         }
                     }
