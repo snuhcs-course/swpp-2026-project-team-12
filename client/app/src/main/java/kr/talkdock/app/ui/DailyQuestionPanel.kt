@@ -296,11 +296,7 @@ class DailyQuestionPanel(
         ui.gap(this, 8); ui.line(this); ui.gap(this, 12)
         val comments = objects(data, "comments")
         ui.label(this, "댓글 ${comments.size}", if (large) 24f else 18f, true); ui.gap(this, 8)
-        comments.forEach { comment ->
-            val bubble = ui.card(this, ui.blush, padding = 12, stroke = false).apply { background = ui.shape(ui.blush, 12) }
-            ui.label(bubble, authorLabel(comment), if (large) 20f else 14f, true)
-            ui.gap(bubble, 4); ui.label(bubble, comment.getString("text"), bodySize); ui.gap(this, 8)
-        }
+        comments.forEach { comment -> ui.commentBubble(this, authorLabel(comment), comment.getString("text"), bodySize) }
         val field = CommentComposer(context, ui, large, title = "", hintText = "댓글 남기기", compact = true,
             compactFieldHeight = if (large) 80 else 56,
             onVoice = { capture(); onVoice(data.getInt("post_id"), "comment") }) { text ->

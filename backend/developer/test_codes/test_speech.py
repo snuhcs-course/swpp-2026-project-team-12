@@ -86,6 +86,9 @@ class SpeechAPITests(TestCase):
         self.assertIn("/text-to-speech/test-voice?output_format=mp3_44100_128", request.full_url)
         self.assertEqual(json.loads(request.data)["text"], "정아가 사진을 올렸어요.")
         self.assertEqual(json.loads(request.data)["voice_settings"]["speed"], 0.85)
+        # One seed for every clip keeps a voice consistent; stability is only sent when configured.
+        self.assertEqual(json.loads(request.data)["seed"], 1257)
+        self.assertNotIn("stability", json.loads(request.data)["voice_settings"])
         self.assertEqual(request.get_header("Xi-api-key"), "test-only")
         self.assertEqual(len(list((self.media_root / "speech").glob("*.mp3"))), 1)
 
