@@ -1719,16 +1719,12 @@ class MainActivity : ComponentActivity() {
                     body.removeAllViews()
                     result.fold({ (data, comments) ->
                         fun showComments(comments: List<JSONObject>) {
-                            body.removeAllViews()
-                            if (comments.isEmpty()) ui.label(body, "첫 댓글을 남겨 주세요.", 18f, color = ui.muted)
-                            comments.forEach { item ->
-                                ui.gap(body, 12); ui.label(body, item.optString("author_name"), 17f, true)
-                                ui.label(body, item.optString("text"), 18f); ui.line(body)
-                            }
+                            body.removeAllViews(); sheet.showCount(comments.size)
+                            ui.gap(body, 16); commentBubbles(body, comments)
                             post.put("comment_count", comments.size)
                             feedCards.firstOrNull { it.post.optInt("id") == postId }?.showComments(comments)
                         }
-                        val composer = CommentComposer(this, ui, large, title = "", compact = true,
+                        val composer = CommentComposer(this, ui, large, title = "", hintText = "댓글 남기기", compact = true,
                             onVoice = { dialog.dismiss(); voice(data) }) { text -> textComment(postId, text) }
                         footer.removeAllViews(); footer.addView(composer)
                         dialog.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -1999,7 +1995,7 @@ class MainActivity : ComponentActivity() {
             ui.gap(content, 12)
             val text = summary.optString("text")
             if (text.isNotBlank() && summary.optString("status") == "ready") {
-                content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, large,
+                content.addView(ReplyAudioButton(this, ui, digestSpeech(summary), client, speaker, summaries, large,
                     playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true,
                     onPlay = { digestOperation.stage("playback_started") },
                     onFinished = { digestOperation.stage("playback_ended") }, compactPrimary = true).also {
@@ -2088,7 +2084,7 @@ class MainActivity : ComponentActivity() {
         }
         val text = summary.optString("text")
         if (text.isNotBlank() && summary.optString("status") == "ready") {
-            content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, true,
+            content.addView(ReplyAudioButton(this, ui, digestSpeech(summary), client, speaker, summaries, true,
                 playLabel = "${day} 이야기 듣기", stopLabel = "듣기 중지", primary = true,
                 onPlay = {
                     digestOperation.stage("playback_started")
@@ -2395,16 +2391,7 @@ class MainActivity : ComponentActivity() {
                 ui.gap(commentList, 24)
                 ui.label(commentList, "댓글 ${comments.size}", if (large) 24f else 20f, true)
                 ui.gap(commentList, 20)
-                if (comments.isEmpty()) {
-                    ui.label(commentList, "첫 댓글을 남겨 주세요.", 17f, color = ui.muted)
-                    ui.gap(commentList, 16)
-                }
-                comments.forEach { c ->
-                    val bubble = ui.card(commentList, ui.blush, stroke = false)
-                    ui.label(bubble, c.getString("author_name") + " · " + c.getString("relationship"), 16f, true, ui.coralDeep)
-                    ui.gap(bubble, 8); ui.label(bubble, c.getString("text"), if (large) 23f else 18f)
-                    ui.gap(commentList, 12)
-                }
+                commentBubbles(commentList, comments)
             }
             showComments(latestComments(postId, revision, objects(data.getJSONArray("comments"))))
             ui.gap(content, 12)
@@ -2992,6 +2979,22 @@ class MainActivity : ComponentActivity() {
         updateAssistantContext()
     }
 
+    /** Spoken digest: names in plain words, since the TTS model skips the bracketed "[관계 - 이름]" tag. */
+    private fun digestSpeech(digest: JSONObject): String =
+        digest.optString("speech_text").ifBlank { digest.optString("text") }
+
+    /** Post comments in the post detail screen and the feed's comment sheet. */
+    private fun commentBubbles(parent: LinearLayout, comments: List<JSONObject>) {
+        if (comments.isEmpty()) {
+            ui.label(parent, "첫 댓글을 남겨 주세요.", 17f, color = ui.muted)
+            ui.gap(parent, 16)
+        }
+        comments.forEach { c ->
+            ui.commentBubble(parent, c.optString("author_name") + " · " + c.optString("relationship"),
+                c.optString("text"), if (large) 23f else 18f, if (large) 20f else 16f)
+        }
+    }
+
     /**
      * The server separates each author's paragraph with a blank line; show them one line apart instead and
      * bold the leading "[관계 - 이름]" tag. Speech still reads the server text unchanged.
@@ -3094,7 +3097,7 @@ class MainActivity : ComponentActivity() {
                         setLineSpacing(ui.dp(5).toFloat(), 1.25f); text = digestParagraphs(data.getString("text"))
                     }
                     ui.gap(letter, 26)
-                    val playback = ReplyAudioButton(this, ui, data.getString("text"), client, speaker, summaries, large,
+                    val playback = ReplyAudioButton(this, ui, digestSpeech(data), client, speaker, summaries, large,
                         playLabel = "오늘 이야기 듣기", stopLabel = "하루 요약 듣기 중지", primary = true).also { replyPreview = it }
                     letter.addView(playback)
                 }
@@ -3275,7 +3278,7 @@ class MainActivity : ComponentActivity() {
             fontChoice.addView(ui.text(if (large) "기본 화면으로 보기" else "어르신 화면으로 보기", if (large) 23f else 18f), LinearLayout.LayoutParams(0, -2, 1f))
             fontChoice.addView(IconView(this, "next", ui.ink), LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
             preferences.addView(fontChoice)
-            ui.label(preferences, "어르신 화면은 소식과 댓글을 크게 보여주고, 하루와 추억은 도우미에서 열어요.", 14f, color = ui.muted)
+            ui.label(preferences, "어르신 화면은 글씨와 버튼을 크게 보여주고, 소식마다 듣기와 댓글 버튼을 바로 보여줘요.", 14f, color = ui.muted)
             ui.button(preferences, "가족방 전환", false) { roomChoice() }
             ui.button(preferences, "계정 전환", false) { accounts() }
             ui.gap(content, 20)
