@@ -1203,9 +1203,10 @@ async function startRecording({ postId = state.detail?.id, purpose = null, targe
 
 const formHandlers = {
   async 'bug-report'(data) {
-    const { source, error } = reportContext;
+    const { source, error } = reportContext, version = state.modalVersion;
     await api('reports/', { method: 'POST', data: reportPayload(data.description, { screen: hasToken() ? currentRoute() : 'login', source, elder, error }) });
-    if (modal.open) modal.close();
+    // A late reply must not close a report window opened after this one.
+    if (modal.open && version === state.modalVersion) modal.close();
     toast('신고를 보냈어요. 고맙습니다!');
   },
   async 'daily-answer'() {
