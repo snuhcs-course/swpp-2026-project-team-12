@@ -3,6 +3,8 @@ import { readMode, writeMode, calendarDays, koreanDay, captionNeedsMore, replyPr
 import { GuidedHelp } from './guided-help.js';
 import { api, ApiError, registrationPayload, hasToken, setToken, setRoom, imageURL, clearImages } from './api.js';
 import { icon } from './icons.js';
+import { reportPayload, reportFormMarkup } from './bug-report.js';
+import { commentBubble, commentAuthor, commentList, countBadge, EMPTY_COMMENTS } from './comments.js';
 import { FamilyTreeDraft } from './family-tree.js';
 import { treeMarkup, mountTree } from './family-tree-view.js';
 import { FloatingAssistant } from './floating-assistant.js?v=ui-modes-20261109';
@@ -178,6 +180,9 @@ const character = (sad = false, classes = '') => `<span class="character-art ${s
 const loading = (text = '불러오는 중이에요') => `<div class="loading" role="status">${character()}<span>${e(text)}</span></div>`;
 const errorBlock = message => `<p class="error" role="alert">${e(message)}</p>`;
 const failureContent = error => error.unavailable ? `${character(true)}<strong>잠시 후 다시 시도해 주세요</strong><span>${e(error.message)}</span>` : e(error.message || '다시 시도해 주세요.');
+// 문제 신고: reachable from login, settings and failure screens, as in the app.
+let reportContext = { source: '', error: null };
+const reportButton = (source, error = null) => { if (error) reportContext = { source, error }; return button('bug-report', '문제 신고하기', null, 'button quiet compact', `data-source="${source}"`); };
 const failureBlock = (error, controls = '', title = '입력한 내용을 확인해 주세요') => error.unavailable ? `<section class="availability-notice panel" role="alert">${failureContent(error)}${controls}</section>` : `<section class="error" role="alert"><strong>${e(title)}</strong><p>${e(error.message)}</p>${controls}</section>`;
 function hidePostingSuccess() {
   clearTimeout(postingSuccessTimer);
@@ -193,7 +198,7 @@ function showPostingSuccess(message) {
   postingSuccessTimer = setTimeout(hidePostingSuccess, 3000);
 }
 function renderEntryFailure(error) {
-  app.innerHTML = `<main id="main" class="boot">${failureBlock(error, button('retry-enter', '다시 연결하기', 'refresh'))}${button('logout', '로그아웃', 'logout', 'button quiet')}</main>`;
+  app.innerHTML = `<main id="main" class="boot">${failureBlock(error, button('retry-enter', '다시 연결하기', 'refresh') + reportButton('room_sync_error', error))}${button('logout', '로그아웃', 'logout', 'button quiet')}</main>`;
 }
 async function connectSession() {
   app.innerHTML = `<main id="main" class="boot">${loading('가족방에 연결하고 있어요')}</main>`;
@@ -404,7 +409,7 @@ function renderAuth(register = false) {
         ${register ? '<label class="screen-choice"><input type="checkbox" name="screen_mode" value="elder">어르신 화면으로 시작하기</label>' : ''}
         ${register ? '<label class="field"><span>가족 관계 표시에 사용할 성별</span><select name="gender" required><option value="">성별을 선택해 주세요</option><option value="female">여성</option><option value="male">남성</option></select></label><div data-voice-field hidden><label class="field"><span>소식을 읽어 줄 목소리 (선택)</span><select name="tts_voice"></select></label><button type="button" class="button quiet compact" data-voice-sample hidden></button><p class="help" data-voice-default></p></div><p class="help">비밀번호는 숫자를 포함해 10자 이상으로 만들어 주세요. 아이디·이름과 비슷하거나 흔한 값, 숫자만으로는 만들 수 없어요.</p>' : ''}
         <p class="form-error" role="alert"></p><button class="button primary full" type="submit">${register ? '계정 만들기' : '우리 가족 만나러 가기'}${icon('arrow')}</button>
-      </form><p class="auth-hint">${icon('heart')}안드로이드에서 쓰던 계정으로도 로그인할 수 있어요.</p></div></section></main>`;
+      </form><p class="auth-hint">${icon('heart')}안드로이드에서 쓰던 계정으로도 로그인할 수 있어요.</p>${register ? '' : `<p class="auth-report">${button('bug-report', '로그인이 안 되나요? 문제 신고하기', null, 'button quiet compact', 'data-source="login"')}</p>`}</div></section></main>`;
   if (register) fillVoiceSelect($('form[data-form="register"] select[name="tts_voice"]'));
 }
 
@@ -552,7 +557,7 @@ async function renderPage() {
       renderRooms();
     }
   } catch (error) {
-    if (version === state.pageVersion) page.innerHTML = failureBlock(error, button('refresh-page', '다시 불러오기', 'refresh'));
+    if (version === state.pageVersion) page.innerHTML = failureBlock(error, button('refresh-page', '다시 불러오기', 'refresh') + reportButton(`${currentRoute()}_error`, error));
   }
 }
 window.addEventListener('hashchange', () => { if (state.room) { window.scrollTo(0, 0); renderPage(); } });
@@ -663,22 +668,37 @@ function memoryPostCard(post) {
     ${photos.length ? `<button type="button" class="post-photo" data-action="open-post" data-id="${post.id}" aria-label="${e(post.author_name)}님의 사진과 소식 보기"><img data-post="${post.id}" data-photo-url="${e(photos[0].url)}" alt="${e(post.author_name)}님이 공유한 사진" loading="lazy">${photos.length > 1 ? `<span class="photo-count">${icon('photo')}${photos.length}</span>` : ''}</button>` : ''}
     <div class="post-body"><p class="post-caption">${e(post.caption)}</p></div><footer class="post-actions">${button('open-post', `댓글 <span>${post.comment_count}</span>`, 'comment', 'button quiet', `data-id="${post.id}"`)}${button('post-summary', 'AI로 소식 읽기', 'sparkle', 'button quiet ai-link', `data-id="${post.id}"`)}</footer></article>`;
 }
-function inlineCommentMarkup(comments) {
-  return comments.length ? comments.map(item => `<article class="comment">${avatar(item.author_name, item.id, 'small')}<div><strong>${e(item.author_name)}</strong><span class="relationship">${e(item.relationship)}</span><p>${e(item.text)}</p></div></article>`).join('') : '<p class="no-comments">첫 댓글을 남겨 주세요.</p>';
+function inlineCommentMarkup(comments) { return commentList(comments); }
+/** Feed comment button: the count sits inside the speech-bubble icon, as in the app. */
+function feedCommentButton(post) {
+  return `<button type="button" class="button quiet" data-action="feed-comments" data-id="${post.id}" aria-label="댓글 ${Number(post.comment_count) || 0}"><span class="comment-icon">${icon('comment')}<span class="comment-badge${countBadge(post.comment_count).length > 2 ? ' long' : ''}" aria-hidden="true">${countBadge(post.comment_count)}</span></span></button>`;
 }
 function postCard(post) {
   const photos = post.images || [];
   const more = !elder && Boolean(post.caption?.trim()) && !expandedPosts.has(post.id);
-  const actions = `<footer class="post-actions">${button(elder ? 'elder-comment' : 'feed-comments', elder ? '댓글 달기' : '<span class="sr-only">댓글</span>', 'comment', 'button quiet', `data-id="${post.id}" aria-label="${elder ? '댓글 달기' : `댓글 ${post.comment_count}`}"`)}${elder ? '' : button('feed-voice', '<span class="sr-only">말로 댓글</span>', 'mic', 'button quiet', `data-id="${post.id}" aria-label="말로 댓글"`)}${button('feed-listen', feedListenLabel(), 'volume', 'button quiet ai-link', `data-id="${post.id}" aria-label="소식 듣기"`)}</footer>`;
+  const actions = `<footer class="post-actions">${elder ? button('elder-comment', '댓글 달기', 'comment', 'button quiet', `data-id="${post.id}" aria-label="댓글 달기"`) : feedCommentButton(post)}${elder ? '' : button('feed-voice', '<span class="sr-only">말로 댓글</span>', 'mic', 'button quiet', `data-id="${post.id}" aria-label="말로 댓글"`)}${button('feed-listen', feedListenLabel(), 'volume', 'button quiet ai-link', `data-id="${post.id}" aria-label="소식 듣기"`)}</footer>`;
   const caption = `<div class="post-body"><p class="post-caption${more ? ' caption-clamped' : ''}">${e(post.caption)}</p>${more ? button('expand-post', '더보기', null, 'button quiet compact', `data-id="${post.id}" hidden`) : ''}</div>`;
   return `<article class="post-card" data-post-id="${post.id}"><header class="post-author">${avatar(post.author_name, post.author_id)}<div><strong>${e(post.author_name)}</strong><span class="relationship">${e(post.relationship)}</span><time datetime="${e(post.created_at)}">${dateLabel(post.created_at, true)}</time></div></header>
     ${photos.length ? `<button type="button" class="post-photo" data-action="open-post" data-id="${post.id}" aria-label="${e(post.author_name)}님의 사진과 소식 보기"><img data-post="${post.id}" data-photo-url="${e(photos[0].url)}" alt="${e(post.author_name)}님이 공유한 사진" loading="lazy">${photos.length > 1 ? `<span class="photo-count">${icon('photo')}${photos.length}</span>` : ''}</button>` : ''}
     ${elder ? caption + actions : actions + caption}
-    ${elder ? `<section class="feed-inline-comments" aria-label="${e(post.author_name)}님의 소식에 달린 댓글" data-comments="${post.id}"><h3>가족의 댓글</h3><div>${inlineComments.has(post.id) ? inlineCommentMarkup(inlineComments.get(post.id)) : '<p class="muted">댓글을 불러올게요.</p>'}</div></section>` : ''}</article>`;
+    ${elder ? `<section class="feed-inline-comments" aria-label="${e(post.author_name)}님의 소식에 달린 댓글" data-comments="${post.id}"><h3>댓글 <span data-comment-count>${Number(post.comment_count) || 0}</span></h3><div>${inlineComments.has(post.id) ? inlineCommentMarkup(inlineComments.get(post.id)) : '<p class="muted">댓글을 불러올게요.</p>'}</div></section>` : ''}</article>`;
 }
 /** Elderly feed: replying happens inside the card, without opening the post dialog. */
 function elderReplyMarkup(post) {
   return `<section class="elder-reply" data-reply="${post.id}" aria-label="${e(post.author_name)}님에게 답장"><div class="elder-reply-heading"><h3>${e(post.author_name)}님에게 답장</h3>${button('elder-reply-close', '<span class="sr-only">답장 닫기</span>', 'close', 'icon-button', `data-id="${post.id}" aria-label="답장 닫기"`)}</div><div class="elder-reply-voice">${elderVoiceIdle(post.id)}</div><form data-form="elder-reply" data-id="${post.id}"><label class="field"><span>글로 쓰셔도 돼요</span><textarea name="text" rows="3" maxlength="2000" placeholder="하고 싶은 말씀을 적어보세요"></textarea></label><p class="form-error" role="alert"></p><button type="submit" class="button secondary">댓글 보내기</button></form></section>`;
+}
+/** Spoken reply review, as in the app: what was heard, then the comment to send, which can still be edited. */
+function voiceReviewMarkup(draft, recognized, buttons) {
+  const heard = draft.recognized || recognized || '';
+  return `<div class="voice-review"><h4>이렇게 전할까요?</h4><p class="help">보내기를 누르면 가족 모두가 볼 수 있어요.</p>${heard ? `<p class="voice-heard"><span>내가 한 말</span>${e(heard)}</p>` : ''}<label class="field"><span>가족에게 전할 댓글</span><textarea class="voice-draft" data-reply-text rows="3" maxlength="2000">${e(draft.converted || heard)}</textarea></label><p class="help">글을 고치거나 이모지를 넣을 수 있어요.</p><p class="form-error" role="alert"></p><div class="button-row">${buttons}</div></div>`;
+}
+/** Body for replies/<id>/send/: the edited text, checked like the server does. */
+function voiceReplyBody(root) {
+  const field = root?.querySelector('[data-reply-text]');
+  if (!field) return {};
+  const text = field.value.trim();
+  if (!text || text.length > 2000) throw new ApiError('댓글을 1자 이상 2,000자 이하로 입력해 주세요.');
+  return { data: { text } };
 }
 function elderVoiceIdle(id) { return button('elder-reply-record', '말로 답하기', 'mic', 'button primary full', `data-id="${id}"`); }
 function closeElderReply(panel) {
@@ -730,8 +750,8 @@ function drainInlineComments() {
     api(`posts/${task.id}/`, { room: task.room }).then(post => {
       if (task.session !== state.session || task.room !== state.room?.id) return;
       inlineComments.set(task.id, post.comments);
-      const target = document.querySelector(`[data-comments="${task.id}"] > div`);
-      if (target) target.innerHTML = inlineCommentMarkup(post.comments);
+      const feedPost = state.posts.find(item => item.id === task.id); if (feedPost) feedPost.comment_count = post.comments.length;
+      refreshPostComments(task.id, post.comments);
     }).catch(() => {
       if (task.session !== state.session || task.room !== state.room?.id) return;
       const target = document.querySelector(`[data-comments="${task.id}"] > div`);
@@ -787,7 +807,7 @@ async function openPost(id, summarize = false) {
     state.photoIndex = 0;
     modal.innerHTML = `${modalHeading('소소한 하루, 다정한 이야기', 'FAMILY MOMENT')}<div class="post-detail ${post.images.length ? '' : 'text-only'}">${post.images.length ? `<section class="detail-gallery" aria-label="공유한 사진"><div id="gallery-stage"></div>${post.images.length > 1 ? `<div class="photo-thumbnails">${post.images.map((photo, index) => `<button type="button" data-action="select-photo" data-index="${index}" aria-label="${index + 1}번 사진" aria-pressed="${index === 0}"><img data-post="${post.id}" data-photo-url="${e(photo.url)}" alt="${index + 1}번 사진 미리보기"></button>`).join('')}</div>` : ''}</section>` : ''}<section class="detail-conversation"><header class="post-author">${avatar(post.author_name, post.author_id)}<div><strong>${e(post.author_name)}</strong><span class="relationship">${e(post.relationship)}</span><time datetime="${e(post.created_at)}">${dateLabel(post.created_at, true)}</time></div></header><p class="detail-caption">${e(post.caption)}</p>
       <section class="ai-panel"><div class="ai-heading">${icon('sparkle')}<h3>AI와 함께 읽어요</h3></div><p class="help">소식을 쉽게 풀어 읽고, 궁금한 점을 물어보세요.</p><div class="button-row">${button('summary', '소식 요약하기', 'sparkle', 'button secondary compact')}${button('summary-audio', '요약 듣기', 'volume', 'button quiet compact')}</div><div id="summary-result" class="ai-result" aria-live="polite"></div>${button('stop-audio', '듣기 중지', 'stop', 'button quiet compact', 'hidden')}<div id="question-history" class="question-history" aria-live="polite"></div><form data-form="post-question" class="inline-form"><label class="sr-only" for="post-question">이 소식에 대해 물어보기</label><input id="post-question" name="question" maxlength="1000" required placeholder="이 소식에 대해 궁금한 점은?"><button type="submit" class="icon-button send-button" aria-label="AI에게 질문하기">${icon('arrow')}</button><p class="form-error" role="alert"></p></form><p class="fine-print">AI 답변은 실제 소식과 다를 수 있어요. 중요한 내용은 가족에게 확인해 주세요.</p></section>
-      <section class="comments-section"><h3>마음을 나눠요 <span id="comment-count">${post.comments.length}</span></h3><div id="comments"></div><form data-form="comment"><label class="sr-only" for="comment-text">가족에게 댓글 남기기</label><textarea id="comment-text" name="text" required maxlength="2000" rows="2" placeholder="다정한 한마디를 남겨보세요."></textarea><p class="form-error" role="alert"></p><div class="comment-submit">${button('record', '음성으로 답장', 'mic', 'button quiet compact')}<button type="submit" class="button primary compact">댓글 보내기${icon('arrow')}</button></div></form><div id="voice-panel" aria-live="polite"></div></section></section></div>`;
+      <section class="comments-section"><h3>댓글 <span id="comment-count">${post.comments.length}</span></h3><div id="comments"></div><form data-form="comment"><label class="sr-only" for="comment-text">가족에게 댓글 남기기</label><textarea id="comment-text" name="text" required maxlength="2000" rows="2" placeholder="댓글 남기기"></textarea><p class="form-error" role="alert"></p><div class="comment-submit">${button('record', '음성으로 답장', 'mic', 'button quiet compact')}<button type="submit" class="button primary compact">댓글 보내기${icon('arrow')}</button></div></form><div id="voice-panel" aria-live="polite"></div></section></section></div>`;
     // Keep the reply controls outside the scrolling post and comment history.
     const scroller = document.createElement('div'); scroller.className = 'post-scroll';
     const footer = document.createElement('div'); footer.className = 'post-reply-footer';
@@ -814,7 +834,8 @@ function showPhoto(index) {
 function renderComments() {
   const comments = state.detail.comments;
   $('#comment-count').textContent = comments.length;
-  $('#comments').innerHTML = comments.length ? comments.map(comment => `<article class="comment">${avatar(comment.author_name, comment.id, 'small')}<div><strong>${e(comment.author_name)}</strong><span class="relationship">${e(comment.relationship)}</span><p>${e(comment.text)}</p><small>${dateLabel(comment.created_at, true)}${comment.source === 'voice' ? ' · 음성으로 전한 마음' : ''}</small></div></article>`).join('') : '<p class="no-comments">아직 댓글이 없어요. 첫 번째 마음을 전해 주세요.</p>';
+  if (modal.classList.contains('comments-only')) $('#modal-title').textContent = `댓글 ${comments.length}`;
+  $('#comments').innerHTML = comments.length ? comments.map(comment => commentBubble(commentAuthor(comment), comment.text, `${dateLabel(comment.created_at, true)}${comment.source === 'voice' ? ' · 음성으로 전한 마음' : ''}`)).join('') : `<p class="no-comments">${EMPTY_COMMENTS}</p>`;
 }
 async function loadSummary() {
   const post = state.detail;
@@ -1017,7 +1038,8 @@ function showDigestStory() {
 }
 function refreshPostComments(id, comments) {
   const card=document.querySelector(`#feed-list .post-card[data-post-id="${id}"]`);if(!card)return;
-  const action=card.querySelector('[data-action="feed-comments"]');if(action)action.setAttribute('aria-label',`댓글 ${comments.length}`);
+  const action=card.querySelector('[data-action="feed-comments"]');if(action){action.setAttribute('aria-label',`댓글 ${comments.length}`);const badge=action.querySelector('.comment-badge');if(badge){badge.textContent=countBadge(comments.length);badge.classList.toggle('long',badge.textContent.length>2);}}
+  const count=card.querySelector('[data-comment-count]');if(count)count.textContent=comments.length;
   const target=card.querySelector('.feed-inline-comments > div');if(target)target.innerHTML=inlineCommentMarkup(comments);
 }
 async function listenToPost(id, target) {
@@ -1073,7 +1095,7 @@ function renderFamily() {
   mountTree($('#page .family-tree-board'), new FamilyTreeDraft(state.room.tree));
 }
 function renderSettings() {
-  $('#page').innerHTML = `${pageHeading('YOUR LITTLE SPACE', '계정 설정', '가족에게 보여줄 내 정보를 관리해요.')}<div class="settings-grid"><section class="panel"><h2>내 프로필</h2><div class="settings-profile">${avatar(state.user.name, state.user.user_id, 'large')}<div><strong>${e(state.user.name)}</strong><p class="muted">@${e(state.user.username)}</p></div></div><form data-form="profile">${field('가족에게 보여줄 이름', 'name', 'text', `value="${e(state.user.name)}" maxlength="40" required autocomplete="name"`)}<p class="form-error" role="alert"></p><button class="button primary" type="submit">이름 저장하기</button></form></section><section class="panel" data-voice-field hidden><h2>읽어 주는 목소리</h2><p class="muted">소식과 요약을 들을 때 사용할 목소리를 골라요.</p><form data-form="voice"><label class="field"><span>목소리</span><select name="tts_voice"></select></label><button type="button" class="button quiet compact" data-voice-sample hidden></button><p class="form-error" role="alert"></p><button class="button secondary" type="submit">목소리 저장하기</button></form></section><section class="panel"><h2>비밀번호 변경</h2><p class="muted">변경하면 다른 기기의 로그인은 해제돼요.</p><form data-form="password">${field('현재 비밀번호', 'current_password', 'password', 'required maxlength="128" autocomplete="current-password"')}${field('새 비밀번호', 'new_password', 'password', 'required minlength="10" maxlength="128" autocomplete="new-password"')}${field('새 비밀번호 확인', 'confirm_password', 'password', 'required minlength="10" maxlength="128" autocomplete="new-password"')}<p class="help">숫자를 포함한 10자 이상. 아이디·이름과 비슷하거나 흔한 값은 피해주세요.</p><p class="form-error" role="alert"></p><button class="button secondary" type="submit">비밀번호 변경하기</button></form></section></div>`;
+  $('#page').innerHTML = `${pageHeading('YOUR LITTLE SPACE', '계정 설정', '가족에게 보여줄 내 정보를 관리해요.')}<div class="settings-grid"><section class="panel"><h2>내 프로필</h2><div class="settings-profile">${avatar(state.user.name, state.user.user_id, 'large')}<div><strong>${e(state.user.name)}</strong><p class="muted">@${e(state.user.username)}</p></div></div><form data-form="profile">${field('가족에게 보여줄 이름', 'name', 'text', `value="${e(state.user.name)}" maxlength="40" required autocomplete="name"`)}<p class="form-error" role="alert"></p><button class="button primary" type="submit">이름 저장하기</button></form></section><section class="panel" data-voice-field hidden><h2>읽어 주는 목소리</h2><p class="muted">소식과 요약을 들을 때 사용할 목소리를 골라요.</p><form data-form="voice"><label class="field"><span>목소리</span><select name="tts_voice"></select></label><button type="button" class="button quiet compact" data-voice-sample hidden></button><p class="form-error" role="alert"></p><button class="button secondary" type="submit">목소리 저장하기</button></form></section><section class="panel"><h2>비밀번호 변경</h2><p class="muted">변경하면 다른 기기의 로그인은 해제돼요.</p><form data-form="password">${field('현재 비밀번호', 'current_password', 'password', 'required maxlength="128" autocomplete="current-password"')}${field('새 비밀번호', 'new_password', 'password', 'required minlength="10" maxlength="128" autocomplete="new-password"')}${field('새 비밀번호 확인', 'confirm_password', 'password', 'required minlength="10" maxlength="128" autocomplete="new-password"')}<p class="help">숫자를 포함한 10자 이상. 아이디·이름과 비슷하거나 흔한 값은 피해주세요.</p><p class="form-error" role="alert"></p><button class="button secondary" type="submit">비밀번호 변경하기</button></form></section><section class="panel settings-report"><h2>문제 신고</h2><p class="muted">이상한 점이 있으면 알려 주세요. 개발팀이 읽고 고칠게요.</p>${button('bug-report', '문제 신고하기', null, 'button secondary', 'data-source="settings"')}</section></div>`;
   $('#page').insertAdjacentHTML('afterbegin', `<section class="panel screen-preferences"><h2>화면과 가족방</h2><div class="button-row">${button('screen-standard', '기본 화면', 'home', 'button secondary', `aria-pressed="${!elder}"`)}${button('screen-elder', '어르신 화면', 'people', 'button secondary', `aria-pressed="${elder}"`)}</div><p class="help">어르신 화면은 글과 댓글을 크게 보여줘요. 하루와 추억은 토닥 도우미에서 열 수 있어요.</p><div class="button-row"><a href="#/rooms" class="button quiet">가족방 전환</a>${button('switch-account', '계정 전환', 'people', 'button quiet')}<a href="#/family" class="button quiet">가계도 보기</a>${button('logout', '로그아웃', 'logout', 'button quiet')}</div></section>`);
   fillVoiceSelect($('form[data-form="voice"] select[name="tts_voice"]'), state.user.tts_voice);
 }
@@ -1152,7 +1174,7 @@ async function startRecording({ postId = state.detail?.id, purpose = null, targe
       if (purpose === 'elder-reply') {
         const draft = await api(`posts/${postId}/replies/prepare/`, { method: 'POST', data: { recognized: result.recognized } });
         if (!valid()) return;
-        voicePanel().innerHTML = `<div class="voice-review"><h4>이렇게 보낼게요</h4><p class="voice-draft">${e(draft.converted || draft.recognized)}</p><div class="button-row">${button('elder-reply-send', '가족에게 보내기', 'arrow', 'button primary', `data-id="${draft.id}" data-post="${postId}"`)}${button('elder-reply-record', '다시 말하기', 'mic', 'button quiet', `data-id="${postId}"`)}</div></div>`;
+        voicePanel().innerHTML = voiceReviewMarkup(draft, result.recognized, button('elder-reply-send', '가족에게 보내기', 'arrow', 'button primary', `data-id="${draft.id}" data-post="${postId}"`) + button('elder-reply-record', '다시 말하기', 'mic', 'button quiet', `data-id="${postId}"`));
         return;
       }
       if (purpose === 'post') {
@@ -1180,6 +1202,12 @@ async function startRecording({ postId = state.detail?.id, purpose = null, targe
 }
 
 const formHandlers = {
+  async 'bug-report'(data) {
+    const { source, error } = reportContext;
+    await api('reports/', { method: 'POST', data: reportPayload(data.description, { screen: hasToken() ? currentRoute() : 'login', source, elder, error }) });
+    if (modal.open) modal.close();
+    toast('신고를 보냈어요. 고맙습니다!');
+  },
   async 'daily-answer'() {
     captureDailyDraft();
     const question = dailyQuestion, version = dailyRequest;
@@ -1371,7 +1399,7 @@ const formHandlers = {
     const version = state.modalVersion;
     const draft = await api(`posts/${state.detail.id}/replies/prepare/`, { method: 'POST', data });
     if (version !== state.modalVersion) return;
-    $('#voice-panel').innerHTML = `<div class="voice-review"><span class="tag">보내기 전 마지막 확인</span><h4>이렇게 마음을 전할까요?</h4><p class="voice-draft">${e(draft.converted)}</p><p class="help">아래 버튼을 누르면 이 글이 가족 댓글로 전송돼요.</p><div class="button-row">${button('send-voice', '이대로 답장 보내기', 'arrow', 'button primary', `data-id="${draft.id}"`)}${button('reply-rerecord', '다시 말하기', 'mic', 'button quiet')}</div></div>`;
+    $('#voice-panel').innerHTML = voiceReviewMarkup(draft, data.recognized, button('send-voice', '가족에게 보내기', 'arrow', 'button primary', `data-id="${draft.id}"`) + button('reply-rerecord', '다시 말하기', 'mic', 'button quiet'));
   },
 };
 
@@ -1479,15 +1507,15 @@ document.addEventListener('click', async event => {
   if (action === 'elder-reply-send') {
     const id = Number(target.dataset.post), panel = target.closest('.elder-reply');
     return busy(target, async () => {
-      await api(`replies/${Number(target.dataset.id)}/send/`, { method: 'POST' });
+      await api(`replies/${Number(target.dataset.id)}/send/`, { method: 'POST', ...voiceReplyBody(target.closest('.voice-review')) });
       closeElderReply(panel); toast('댓글을 달았어요!');
       await reloadInlineComments(id);
-    }, panel?.querySelector('.form-error'));
+    }, target.closest('.voice-review')?.querySelector('.form-error') || panel?.querySelector('.form-error'));
   }
   if (action === 'feed-comments' || action === 'feed-voice') {
     await openPost(Number(target.dataset.id));
     if (!state.detail || state.detail.id !== Number(target.dataset.id)) return;
-    if (action !== 'elder-comment') { modal.classList.add('comments-only'); $('#modal-title').textContent = '댓글'; }
+    if (action !== 'elder-comment') { modal.classList.add('comments-only'); $('#modal-title').textContent = `댓글 ${state.detail.comments.length}`; }
     if (action === 'feed-voice') { $('#voice-panel').innerHTML = `<p class="help">버튼을 누르고 말씀해 주세요.</p>${button('record', '말하기 시작', 'mic', 'button primary compact')}`; return; }
     const field = $('#comment-text', modal); field?.scrollIntoView({ block: 'nearest' }); field?.focus({ preventScroll: true }); return;
   }
@@ -1498,6 +1526,14 @@ document.addEventListener('click', async event => {
   if (action === 'auth-login') return renderAuth(false);
   if (action === 'auth-register') return renderAuth(true);
   if (action === 'close-modal') return modal.close();
+  if (action === 'bug-report') {
+    const source = target.dataset.source || 'web';
+    const error = reportContext.source === source ? reportContext.error : null;
+    reportContext = { source, error };
+    openModal(`${modalHeading('문제 신고하기')}${reportFormMarkup(error)}`, 'report-dialog');
+    $('textarea[name="description"]', modal)?.focus();
+    return;
+  }
   if (action === 'daily-open') return openDailyQuestion();
   if (action === 'daily-today' || action === 'daily-detail') { stopRecording(true); return loadDailyQuestion(target.dataset.id); }
   if (action === 'daily-history') { stopRecording(true); return loadDailyHistory(); }
@@ -1573,7 +1609,7 @@ document.addEventListener('click', async event => {
     if (action === 'send-voice') {
       const version = state.modalVersion;
       const postId = state.detail.id;
-      await api(`replies/${Number(target.dataset.id)}/send/`, { method: 'POST' });
+      await api(`replies/${Number(target.dataset.id)}/send/`, { method: 'POST', ...voiceReplyBody(target.closest('.voice-review')) });
       if (version !== state.modalVersion) return;
       // Remove the send button immediately: draft publication is idempotent.
       $('#voice-panel').innerHTML = '<p class="success">마음을 전했어요.</p>';

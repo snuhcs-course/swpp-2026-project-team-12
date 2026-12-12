@@ -38,7 +38,7 @@ await page.addInitScript(() => {
   };
 });
 await page.route('**/api/**', async route => {
-  const request=route.request(), pathname=new URL(request.url()).pathname; calls.push({path:pathname,method:request.method()});
+  const request=route.request(), pathname=new URL(request.url()).pathname; calls.push({path:pathname,method:request.method(),body:(()=>{try{return request.postDataJSON();}catch{return null;}})()});
   const reply=(data,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(data)});
   if(pathname==='/api/accounts/me/')return reply(user);
   if(pathname==='/api/families/')return reply({rooms:[family]});
@@ -130,11 +130,12 @@ try {
   await elderCard.locator('[data-action=finish-record]').waitFor();
   await elderCard.locator('[data-action=finish-record]').click();
   await elderCard.locator('[data-action=elder-reply-send]').waitFor();
-  ok(await elderCard.locator('.voice-draft').innerText()==='잘 먹었어','spoken reply is shown for confirmation');
+  ok(await elderCard.locator('.voice-draft').inputValue()==='잘 먹었어','spoken reply is shown for confirmation');
+  await elderCard.locator('.voice-draft').fill('잘 먹었어 😊');
   ok(!calls.some(c=>c.path.endsWith('/send/')),'elderly spoken reply waits for an explicit send');
   await elderCard.locator('[data-action=elder-reply-send]').click();
   await page.waitForFunction(()=>!document.querySelector('#feed-list .elder-reply'));
-  ok(calls.some(c=>c.path==='/api/replies/55/send/'&&c.method==='POST'),'elderly spoken reply is sent from the card');
+  ok(calls.some(c=>c.path==='/api/replies/55/send/'&&c.method==='POST'&&c.body?.text==='잘 먹었어 😊'),'elderly spoken reply is sent from the card with the edited text');
   ok(await page.locator('dialog[open]').count()===0,'sending keeps the feed in place');
   await elderCard.locator('[data-action=elder-comment]').first().click();await elderCard.locator('.elder-reply').waitFor();
   await elderCard.locator('[data-action=feed-listen]').click();
