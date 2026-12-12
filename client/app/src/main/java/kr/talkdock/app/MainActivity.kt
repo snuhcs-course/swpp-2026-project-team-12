@@ -2991,7 +2991,7 @@ class MainActivity : ComponentActivity() {
         }
         comments.forEach { c ->
             ui.commentBubble(parent, c.optString("author_name") + " · " + c.optString("relationship"),
-                c.optString("text"), if (large) 23f else 18f)
+                c.optString("text"), if (large) 23f else 18f, if (large) 20f else 16f)
         }
     }
 

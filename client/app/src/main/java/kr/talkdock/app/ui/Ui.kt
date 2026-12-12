@@ -87,11 +87,12 @@ class Ui(val context: Context) {
         }
     /**
      * One comment, drawn the same way everywhere comments appear: a blush bubble with the author
-     * ("이름 · 관계") in coral above the text. [textSize] is larger on the elderly screen.
+     * ("이름 · 관계") in coral above the text. [textSize] and [authorSize] are larger on the elderly screen.
      */
-    fun commentBubble(parent: LinearLayout, author: String, text: String, textSize: Float): LinearLayout {
+    fun commentBubble(parent: LinearLayout, author: String, text: String, textSize: Float,
+                      authorSize: Float = 16f): LinearLayout {
         val bubble = card(parent, blush, stroke = false)
-        label(bubble, author, 16f, true, coralDeep)
+        label(bubble, author, authorSize, true, coralDeep)
         gap(bubble, 8)
         label(bubble, text, textSize).setLineSpacing(dp(3).toFloat(), 1.15f)
         gap(parent, 12)

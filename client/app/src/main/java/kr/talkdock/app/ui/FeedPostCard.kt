@@ -122,7 +122,7 @@ class FeedPostCard(
         if (items.isEmpty()) ui.label(comments, "첫 댓글을 남겨 주세요.", 19f, color = ui.muted)
         items.forEach { item ->
             ui.commentBubble(comments, item.optString("author_name") + " · " + item.optString("relationship"),
-                item.optString("text"), 21f)
+                item.optString("text"), 21f, if (elder) 20f else 16f)
         }
         commentLabel.text = if (elder) "댓글 달기" else "댓글 ${items.size}"
         commentAction?.contentDescription = commentLabel.text
