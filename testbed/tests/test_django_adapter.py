@@ -42,6 +42,6 @@ class TreeSeedTests(unittest.TestCase):
                 from apps.families.utils import relationship
                 users = adapter.models["user"].objects
                 self.assertEqual(relationship(users.get(username="test_sunhee"),
-                                              users.get(username="test_doyun"), room), "딸의 배우자")
+                                              users.get(username="test_doyun"), room), "사위")
             finally:
                 adapter.close()
