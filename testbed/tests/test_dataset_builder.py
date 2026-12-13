@@ -80,7 +80,7 @@ class DatasetBuilderTests(unittest.TestCase):
         members = config["members"]
         people = {member["name"]: member for member in members}
         self.assertEqual(find_relationship(tree, people["지민"]["username"], people["도윤"]["username"]), "아버지")
-        self.assertEqual(find_relationship(tree, people["선희"]["username"], people["도윤"]["username"]), "딸의 배우자")
+        self.assertEqual(find_relationship(tree, people["선희"]["username"], people["도윤"]["username"]), "사위")
         self.assertEqual(find_relationship(tree, people["도윤"]["username"], people["지민"]["username"]), "딸")
 
     def test_default_probes_have_required_and_filter_memories_in_history(self):
