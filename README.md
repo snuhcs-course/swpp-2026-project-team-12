@@ -35,6 +35,9 @@ the tokens needed per question without sacrificing accuracy.
 each question. Compared with sending every past post to the model, this improved
 accuracy on both tasks and used **78–92% fewer tokens per question**.
 
+Each row compares **Full History → TalkDock**. Full History includes every past
+post in the prompt. Token counts cover model generation and exclude embeddings.
+
 | Task | Accuracy | Tokens per question | Average response time |
 | --- | ---: | ---: | ---: |
 | Family memories (270 trials) | 97.8% → **99.6%** | 32,111 → **2,480** | 1.67 → 2.22 s (+0.55 s) |
