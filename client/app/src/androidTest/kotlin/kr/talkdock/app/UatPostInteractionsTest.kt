@@ -146,6 +146,73 @@ class UatPostInteractionsTest {
         } }
     }
 
+    @Test fun commentSheetHasOpaqueSurfaceAndKeepsTypedReplyAboveKeyboard() {
+        val sample = post().put("author_name", "김대협").put("caption", "따뜻한 커피와 빵으로 아침을 시작했어요.").put("comment_count", 3)
+        val comments = JSONArray().apply {
+            listOf("할머니" to "맛있겠다! 아침 든든하게 챙겨 먹어서 좋네.",
+                "엄마" to "오늘도 좋은 하루 보내렴.",
+                "홍정아" to "빵 정말 맛있어 보여요. 다음에는 같이 가요!").forEachIndexed { index, (name, text) ->
+                put(JSONObject().put("id", index + 1).put("author_name", name).put("text", text))
+            }
+        }
+        server { request -> when (request.path) {
+            "/api/posts/" -> jsonReply(JSONObject().put("posts", JSONArray().put(sample)))
+            "/api/posts/1/" -> jsonReply(JSONObject(sample.toString()).put("comments", comments))
+            else -> null
+        } }.use { api -> UiHarness(api, room(1, "우리 가족"), tutorialSeen = true).use { ui ->
+            ui.await { ui.all().any { it is FeedPostCard } }
+            tap(ui, "댓글 3")
+            ui.await { ui.all().any { it.tag == "sheet-comment" && it.width > 0 && !it.isLayoutRequested } }
+            val composer = ui.all().filterIsInstance<CommentComposer>().single()
+            // Capture after the dialog's entrance transition; sampling mid-fade measures
+            // the window animation's opacity rather than the panel's reading surface.
+            ui.screenshot("comment-sheet-readable.png")
+            val samplePoints = mutableListOf<Pair<Int, Int>>()
+            ui.test.runOnMainSync {
+                val panel = ui.all().single { it.tag == "comment-sheet-panel" }
+                val header = ui.all().single { it.tag == "comment-sheet-header" }
+                val list = ui.all().single { it.tag == "comment-list-scroll" }
+                val panelBounds = Rect(); val headerBounds = Rect(); val listBounds = Rect()
+                assertTrue(panel.getGlobalVisibleRect(panelBounds))
+                assertTrue(header.getGlobalVisibleRect(headerBounds))
+                assertTrue(list.getGlobalVisibleRect(listBounds))
+                assertTrue("Title must stay inside the reading surface", panelBounds.contains(headerBounds))
+                assertTrue("Comments must stay inside the reading surface", panelBounds.contains(listBounds))
+                samplePoints.add(headerBounds.centerX() to headerBounds.centerY())
+                samplePoints.add((listBounds.left + 4) to listBounds.centerY())
+            }
+            val screenshot = ui.test.uiAutomation.takeScreenshot()
+            try {
+                samplePoints.forEach { (x, y) ->
+                    assertEquals("The post behind the sheet must not bleed through", android.graphics.Color.WHITE, screenshot.getPixel(x, y))
+                }
+            } finally { screenshot.recycle() }
+
+            val draft = "맛있겠다! 다음에는 같이 먹어요.\n오늘도 좋은 하루 보내세요."
+            val keyboard = ui.activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            ui.test.runOnMainSync { composer.input.setText(draft); composer.input.requestFocus() }
+            ui.await { composer.input.hasFocus() && keyboard.isActive(composer.input) }
+            ui.test.runOnMainSync { ViewCompat.getWindowInsetsController(composer.input)?.show(WindowInsetsCompat.Type.ime()) }
+            ui.await(timeout = 15000) { ViewCompat.getRootWindowInsets(composer)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+            ui.await {
+                val visible = Rect(); composer.getWindowVisibleDisplayFrame(visible)
+                val send = Rect(); val field = Rect(); val list = Rect()
+                val header = ui.all().single { it.tag == "comment-sheet-header" }; val title = Rect()
+                composer.sendButton.getGlobalVisibleRect(send) && composer.input.getGlobalVisibleRect(field) &&
+                    ui.all().single { it.tag == "comment-list-scroll" }.getGlobalVisibleRect(list) &&
+                    header.getGlobalVisibleRect(title) && title.height() == header.height && title.top >= visible.top &&
+                    send.height() == composer.sendButton.height && send.bottom <= visible.bottom &&
+                    field.height() == composer.input.height && list.bottom <= field.top
+            }
+            ui.screenshot("comment-sheet-typing.png")
+            tap(ui, "댓글 닫기")
+            ui.await { ui.all().none { it.tag == "sheet-comment" } }
+            tap(ui, "댓글 3")
+            ui.await { ui.all().filterIsInstance<CommentComposer>().any { it.input.text.toString() == draft } }
+            assertFalse("Closing a draft must not send it", api.paths().any { it.endsWith("/comments/") })
+        } }
+    }
+
     @Test fun visibleCancelPreventsLateSummaryFromStartingSpeech() {
         val gate = CountDownLatch(1)
         server { r -> if (r.path.endsWith("/message/")) { gate.await(12, TimeUnit.SECONDS); jsonReply(JSONObject().put("status", "ready").put("text", "늦게 도착한 요약")) } else null }
@@ -175,6 +242,65 @@ class UatPostInteractionsTest {
                 assertFalse(ui.all().any { it.tag == "guide-close" && it.isShown })
                 assertTrue(ui.all().filterIsInstance<CommentComposer>().single().input.text.isEmpty())
             }
+        } }
+    }
+
+    @Test fun editedVoiceReplySurvivesRetryAndShowsConfirmationAfterSuccess() {
+        val converted = "공원 산책 즐거웠겠다!"
+        val edited = "산책 즐거웠겠다! 다음엔 같이 가자 😊"
+        val received = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val attempts = AtomicInteger()
+        val sent = java.util.concurrent.atomic.AtomicBoolean()
+        server { request -> when {
+            request.path.endsWith("/transcribe/") -> jsonReply(JSONObject().put("recognized", "산책 즐거웠겠다"))
+            request.path.endsWith("/prepare/") -> jsonReply(JSONObject().put("id", 55)
+                .put("recognized", "산책 즐거웠겠다").put("converted", converted))
+            request.path.endsWith("/send/") -> {
+                received.add(JSONObject(request.body).getString("text"))
+                if (attempts.incrementAndGet() == 1) jsonReply(JSONObject(), 503)
+                else { sent.set(true); jsonReply(JSONObject().put("id", 42)) }
+            }
+            request.path.matches(Regex("/api/posts/[0-9]+/")) -> jsonReply(post().put("caption", "오늘 공원에서 산책했어요.")
+                .put("comments", JSONArray().apply {
+                    if (sent.get()) put(JSONObject().put("id", 42).put("author_name", "나")
+                        .put("relationship", "나").put("text", edited))
+                }))
+            else -> null
+        } }.use { api -> UiHarness(api, room(1, "우리 가족"), tutorialSeen = true).use { ui ->
+            ui.test.uiAutomation.grantRuntimePermission(ui.activity.packageName, Manifest.permission.RECORD_AUDIO)
+            ui.test.uiAutomation.grantRuntimePermission(ui.activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
+            ui.openCurrentPost(); tap(ui, "말로 댓글 쓰기")
+            ui.await { ui.has("버튼을 누르고 말씀해 주세요") }
+            tap(ui, "말하기 시작"); ui.await { ui.has("듣고 있어요") }; Thread.sleep(900)
+            tap(ui, "말하기 마치기")
+            ui.await { ui.has("답장 확인") }
+            ui.test.runOnMainSync {
+                val input = ui.all().filterIsInstance<android.widget.EditText>()
+                    .single { it.contentDescription == "가족에게 전할 댓글 수정" }
+                assertEquals(converted, input.text.toString())
+                input.setText(edited)
+            }
+            ui.screenshot("feedback-1-voice-comment.png")
+            ui.click("가족에게 보내기")
+            ui.await { ui.has("다시 시도") }
+            ui.test.runOnMainSync {
+                assertFalse(ui.all().filterIsInstance<android.widget.TextView>().any {
+                    it.isShown && it.text == "댓글을 남겼어요"
+                })
+            }
+            ui.click("다시 시도")
+            ui.await { ui.has(edited) && ui.all().filterIsInstance<android.widget.TextView>().any {
+                it.isShown && it.text == "댓글을 남겼어요"
+            } }
+            val savedNotice = { ui.all().filterIsInstance<android.widget.TextView>().single { it.text == "댓글을 남겼어요" } }
+            val firstSeen = android.os.SystemClock.uptimeMillis()
+            assertEquals(listOf(edited, edited), received.toList())
+            ui.screenshot("feedback-3-post-comment-saved.png")
+            android.os.SystemClock.sleep((2_000L - (android.os.SystemClock.uptimeMillis() - firstSeen)).coerceAtLeast(0))
+            ui.test.runOnMainSync { assertTrue(savedNotice().isShown) }
+            ui.await(4_000) { !savedNotice().isShown }
+            assertTrue(android.os.SystemClock.uptimeMillis() - firstSeen >= 2_750)
+            ui.test.runOnMainSync { assertTrue(ui.has(edited)) }
         } }
     }
 

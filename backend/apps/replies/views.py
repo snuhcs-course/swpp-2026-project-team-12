@@ -47,12 +47,16 @@ def send(request, pk):
         if draft is None:
             raise APIError("답장을 찾을 수 없어요.", 404)
         post_for(request, draft.post_id)
+        data = body(request) if request.content_type == "application/json" else {}
+        text = data.get("text", draft.converted)
+        if "text" in data and (not isinstance(text, str) or not text.strip() or len(text) > 2000):
+            raise APIError("댓글을 1자 이상 2,000자 이하로 입력해 주세요.")
         comment, _ = Comment.objects.get_or_create(
             draft=draft,
             defaults={
                 "post": draft.post,
                 "author": request.user,
-                "text": draft.converted,
+                "text": text,
                 "source": "voice",
             },
         )

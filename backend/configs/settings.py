@@ -55,8 +55,10 @@ INSTALLED_APPS = [
     "apps.digests",
     "apps.searching",
     "apps.notifications.apps.NotificationsConfig",
+    "apps.telemetry",
+    "apps.reports",
 ]
-MIDDLEWARE = []
+MIDDLEWARE = ["integrations.telemetry.RequestMiddleware"]
 ROOT_URLCONF = "configs.urls"
 WSGI_APPLICATION = "configs.wsgi.application"
 
@@ -111,6 +113,7 @@ QUERY_AI_REASONING_EFFORT = os.getenv("QUERY_AI_REASONING_EFFORT", DEFAULT_AI_RE
 GRAPHITI_MODEL = os.getenv("GRAPHITI_MODEL", DEFAULT_AI_MODEL)
 GRAPHITI_REASONING_EFFORT = os.getenv("GRAPHITI_REASONING_EFFORT", "")
 GRAPHITI_SEARCH_WORKERS = int(os.getenv("GRAPHITI_SEARCH_WORKERS", "4"))
+GRAPHITI_AUTO_CONSTRUCTION = os.getenv("GRAPHITI_AUTO_CONSTRUCTION", "1") == "1"
 NEO4J_URI = os.getenv("NEO4J_URI", "bolt://localhost:7687")
 NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
@@ -129,6 +132,11 @@ TTS_VOICES = {
     "f2": {"name": "Jiyoung", "voice_id": "O2KReOFLpoR65nz6C9Se", "description": "밝고 젊은 여성 목소리"},
 }
 ELEVENLABS_TTS_MODEL = os.getenv("ELEVENLABS_TTS_MODEL", "eleven_multilingual_v2")
+# One fixed seed keeps a voice sounding the same from clip to clip (best effort on the
+# provider's side). Stability is sent only when set: higher values vary less between clips.
+ELEVENLABS_TTS_SEED = int(os.getenv("ELEVENLABS_TTS_SEED", "1257"))
+ELEVENLABS_TTS_STABILITY = (float(os.environ["ELEVENLABS_TTS_STABILITY"])
+                            if os.getenv("ELEVENLABS_TTS_STABILITY") else None)
 ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "eleven_v4")
 
 # ============ other settings ============
@@ -146,3 +154,28 @@ MAX_IMAGE_DIMENSION = 1600
 # Each photo sent to graph construction is downsampled until it fits both limits.
 CONSTRUCTION_IMAGE_MAX_BYTES = 1 * 1024 * 1024
 CONSTRUCTION_IMAGE_MAX_DIMENSION = 1600
+
+# No user content or third-party log messages are serialized by this formatter.
+TELEMETRY_ENVIRONMENT = os.getenv("TELEMETRY_ENVIRONMENT", "development")
+TELEMETRY_VERSION = os.getenv("TELEMETRY_VERSION", "local")
+TELEMETRY_LOG_DIR = Path(os.getenv("TELEMETRY_LOG_DIR", BASE_DIR.parent / ".local" / "telemetry"))
+TELEMETRY_STATE_DIR = os.getenv("TELEMETRY_STATE_DIR", str(TELEMETRY_LOG_DIR / "runtime"))
+LOGGING = {
+    "version": 1, "disable_existing_loggers": False,
+    "formatters": {"telemetry": {"()": "integrations.telemetry.JsonFormatter"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "telemetry"}},
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {"talkdock.telemetry": {"handlers": ["console"], "level": "INFO", "propagate": False},
+                "django.server": {"handlers": ["console"], "level": "WARNING", "propagate": False},
+                "django.request": {"handlers": ["console"], "level": "WARNING", "propagate": False}},
+}
+# Full files move to TELEMETRY_LOG_DIR/archive as gzip; archives older than the retention are deleted.
+TELEMETRY_LOG_MAX_BYTES = int(os.getenv("TELEMETRY_LOG_MAX_BYTES", 5 * 1024 * 1024))
+TELEMETRY_LOG_RETENTION_DAYS = int(os.getenv("TELEMETRY_LOG_RETENTION_DAYS", "30"))
+LOGGING["handlers"]["local"] = {"()": "integrations.telemetry.LocalLogHandler",
+                               "directory": str(TELEMETRY_LOG_DIR), "formatter": "telemetry",
+                               "max_bytes": TELEMETRY_LOG_MAX_BYTES,
+                               "retention_days": TELEMETRY_LOG_RETENTION_DAYS}
+LOGGING["root"]["handlers"].append("local")
+for _logger in LOGGING["loggers"].values():
+    _logger["handlers"].append("local")

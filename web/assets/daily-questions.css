@@ -50,7 +50,6 @@
 .daily-answer-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .daily-answer-name { min-width: 0; font-size: .85rem; overflow-wrap: anywhere; }
 .daily-comments { margin-top: 25px; padding-top: 20px; border-top: 1px solid var(--line); }
-.daily-comments .comment { padding-inline: 0; }
 .daily-comments textarea { background: #fffaf4; font-size: .88rem; margin-top: 12px; }
 .daily-history-list { display: grid; gap: 10px; margin-bottom: 18px; }
 .daily-history-list > button { display: flex; align-items: center; justify-content: space-between; gap: 20px; width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 17px 20px; background: var(--paper); text-align: left; }

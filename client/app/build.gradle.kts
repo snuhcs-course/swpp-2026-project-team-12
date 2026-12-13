@@ -7,6 +7,7 @@ plugins { id("com.android.application") }
 if (listOf("google-services.json", "src/debug/google-services.json", "src/release/google-services.json")
         .any { file(it).isFile }) {
     apply(plugin = "com.google.gms.google-services")
+    apply(plugin = "com.google.firebase.crashlytics")
 }
 
 val dotenvOrigin = providers.fileContents(rootProject.layout.projectDirectory.file("../.env"))
@@ -28,12 +29,18 @@ android {
     namespace = "kr.talkdock.app"
     compileSdk = 36
     defaultConfig {
-        applicationId = "kr.talkdock.app"
+        applicationId = providers.gradleProperty("talkDockApplicationId").getOrElse("kr.talkdock.app")
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = providers.gradleProperty("talkDockVersionCode").orNull?.toInt() ?: 1
+        versionName = providers.gradleProperty("talkDockVersionName").getOrElse("0.1.0")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Opt-in checks (live memory demo, phone notification preview) skip themselves unless asked for;
+        // leave them out of the default run entirely. Passing their opt-in argument includes them again.
+        val optIn = listOf("liveMemoryDemo", "phonePreview")
+            .any { providers.gradleProperty("android.testInstrumentationRunnerArguments.$it").orNull == "true" }
+        if (!optIn) testInstrumentationRunnerArguments["notClass"] =
+            "kr.talkdock.app.MemoryDemoLiveTest,kr.talkdock.app.PhoneNotificationPreviewTest"
         val apiUrl = providers.gradleProperty("talkDockApiUrl").getOrElse("http://10.0.2.2:8000/api/")
         buildConfigField("String", "API_URL", "\"" + apiUrl + "\"")
         manifestPlaceholders["cleartextAllowed"] = "false"
@@ -83,7 +90,10 @@ tasks.register<Copy>("assembleApks") {
 }
 
 dependencies {
-    implementation("com.google.firebase:firebase-messaging:25.0.1")
+    implementation(platform("com.google.firebase:firebase-bom:34.5.0"))
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("com.google.firebase:firebase-crashlytics")
+    implementation("com.google.firebase:firebase-analytics")
     // Play Services pulls Fragment 1.1; Activity Result requires 1.3 or later.
     implementation("androidx.fragment:fragment-ktx:1.8.6")
     implementation("com.caverock:androidsvg-aar:1.4")

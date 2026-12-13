@@ -9,6 +9,7 @@ from apps.replies import views as replies
 from apps.digests import views as digests
 from apps.searching import views as searching
 from apps.notifications import views as notifications
+from apps.reports import views as reports
 from integrations.speech import views as speech
 from configs import web
 
@@ -25,6 +26,7 @@ urlpatterns = [
     path("api/accounts/logout/", accounts.logout, name="account-logout"),
     path("api/accounts/me/", accounts.me, name="account-me"),
     path("api/notifications/device/", notifications.device, name="push-device"),
+    path("api/reports/", reports.create, name="bug-report"),
     path("api/families/", families.rooms, name="family-rooms"),
     path("api/families/create/", families.create, name="family-create"),
     path("api/families/lookup/", families.lookup, name="family-lookup"),

@@ -54,9 +54,51 @@ python -m testbed.feature_eval --dataset family-week-100-five-members --feature 
 ## Judge
 
 - 기본 모델은 `JUDGE_AI_MODEL`, 없으면 `DEFAULT_AI_MODEL`입니다. 앱과 같은 모델로 채점하면 자기 출력을 후하게 평가할 수 있으므로 가능하면 `JUDGE_AI_MODEL`을 다른 모델로 지정하세요. `JUDGE_AI_REASONING_EFFORT`로 reasoning 강도를 정할 수 있습니다.
-- 기준마다 `pass`와 한 문장 `reason`을 strict JSON schema로 받습니다. 애매하면 fail로 판정하도록 지시합니다.
+- 기준마다 `pass`와 한 문장 `reason`을 strict JSON schema로 받습니다. 가족이 사실을 잘못 알게 되거나 기능의 목적을 놓친 경우에만 fail로 판정하도록 지시합니다(`judge.py`의 `INSTRUCTIONS`).
 - 모델·기준·입력·출력·사진 hash가 같으면 `feature_eval/judge_cache/`의 판정을 재사용합니다.
-- judge 점수를 보고서에 쓰기 전에 기능마다 10~20건을 사람이 채점해 judge 판정과 일치하는지 확인하세요.
+- judge 점수를 보고서에 쓰기 전에 아래 사람 검수로 judge 판정과 얼마나 일치하는지 확인하세요.
+
+## 사람 검수 (blind review)
+
+검수자들이 judge 판정을 보지 않고 같은 case를 각자 채점한 뒤, 검수자 간 일치도와 judge 일치도를 잽니다. 검수자 칸은 기본 4개(`reviewer_1`~`reviewer_4`)이고, 답안을 낸 검수자만 채점에 들어갑니다(2명 이상 필요).
+
+검수자는 judge와 같은 조건으로 판정합니다.
+- 입력: judge가 받은 `입력`·`참고 자료`·`평가할 출력`(`judge_material`)과 같은 사진(`judge_images`, digest는 앞 8장)
+- 규칙: judge 지시문(`INSTRUCTIONS`) 원문과, case마다 judge가 받은 기준 문구. 일부 case는 같은 기준 이름에 다른 문구가 붙으므로(stt `injection`의 `meaning_kept` 등) 기준 문구는 항상 case별로 보여 줍니다.
+- `export`는 샘플의 모든 case에 대해, 지금 코드로 만든 입력의 judge cache key를 다시 계산해 그 key의 판정이 보고서 판정과 같은지 확인합니다. 하나라도 다르면(기준·입력 구성이 바뀐 뒤 judge를 다시 돌리지 않은 경우) export를 멈춥니다.
+- 차이: digest의 judge 판정은 3번 호출의 다수결(`--judge-votes 3`)이고, 검수자는 각자 한 번 판정합니다. judge의 한 문장 `reason`은 검수자에게 요구하지 않습니다(메모는 선택).
+
+```powershell
+# 1. 샘플 추출: 검수 시트(CSV)와 배포용 검수 사이트(review/site)를 만듦
+python -m testbed.feature_eval.review export --dataset family-week-100-five-members --reviewers 이름1 이름2 이름3 이름4
+# 2. review/site를 Vercel에 배포 (아래 참고). 검수자는 사이트에서 채점하고 '답안 받기' 파일을 보냄
+# 3. 받은 답안을 시트에 반영
+python -m testbed.feature_eval.review import --dataset family-week-100-five-members review-*.json
+# 4. 일치도 계산
+python -m testbed.feature_eval.review score --dataset family-week-100-five-members
+```
+
+- 검수 건수: digest는 전부(7건), summary는 50건, 나머지는 judge 판정이 있는 case의 20%(올림)입니다. 현재 보고서 기준으로 description 20, summary 50, digest 7, post_qa 20, stt 15건(총 112건)입니다. `--size summary=80`, `--size digest=all`처럼 바꿀 수 있고, `--rate`는 `--size`가 없는 feature에 적용됩니다.
+- 샘플은 judge의 전체 판정(모든 기준 pass / 하나라도 fail) 비율대로 층화해 뽑고, 두 묶음이 모두 있으면 각각 1건 이상 넣습니다. 같은 `--seed`면 같은 샘플이 나옵니다.
+- 결과는 `testbed/output/<dataset>/feature_eval/review/`에 저장됩니다. 검수 시트와 `sample.json`에는 judge 판정과 이유가 없습니다. 검수가 끝날 때까지 judge 보고서(`<feature>.json`), `judge_cache/`, 다른 검수자의 시트는 열지 않습니다.
+- CSV는 case마다 한 줄입니다. judge가 받은 그 case의 기준 문구(`판정 기준`), 입력·참고 자료·출력(`입력과 출력`), 사진 경로가 있고, 기준마다 `pass`/`fail`을 적습니다(`통과`/`실패`, `O`/`X`도 인식). 그 case에 해당하지 않는 기준은 `-`로 채워져 있습니다. 판정 규칙 원문은 `GUIDE.md`에 있습니다.
+- `score`는 답안을 하나라도 낸 검수자만 씁니다(빈 칸은 `empty_slots`). 그 검수자에게 빈 칸이 있으면 멈춥니다(`--allow-incomplete`로 빈 칸만 빼고 계산). `agreement.json`에 전체·feature·기준별로 다음을 저장합니다.
+  - `reviewers`: 검수자 간 Fleiss' κ와 평균 쌍별 일치율, 쌍마다의 일치율·Cohen's κ(`pairs`). 기준 문구 자체가 명확한지 봅니다.
+  - `<검수자>_vs_judge`: 검수자 각자와 judge의 일치율과 κ
+  - `majority_vs_judge`: 검수자 다수결과 judge의 일치율, κ, judge가 관대했던 수(`judge_too_lenient`: 사람 fail, judge pass)와 엄격했던 수(`judge_too_strict`). 2:2처럼 다수가 없는 항목은 `ties`로 세고 비교에서 뺍니다.
+  - `unanimous_vs_judge`: 검수자 전원이 같은 판정을 낸 항목만으로 본 같은 지표
+  - `disagreements`: 검수자끼리 또는 judge와 판정이 다른 항목, 검수자 메모, judge 이유
+- 샘플을 만든 뒤 feature 보고서를 다시 실행했으면 `stale_reports`에 표시됩니다. 검수자가 본 출력과 judge 판정이 달라졌을 수 있으니 `export --force`로 샘플을 다시 만드세요.
+- κ는 모든 판정이 한쪽으로 몰리면 계산되지 않아 `null`입니다. 이때는 일치율과 관대/엄격 수를 함께 보세요.
+
+### 검수 사이트 (Vercel)
+
+`review/site/`는 서버 없는 정적 사이트입니다(`index.html`, `images/`, `vercel.json`). judge 판정은 들어 있지 않습니다.
+
+- 검수자는 처음에 자기 이름을 고르고, case마다 judge가 읽은 입력·참고 자료·출력과 사진을 보며 기준별로 통과/실패와 메모를 남깁니다.
+- 답은 그 브라우저의 localStorage에 자동 저장되고 서버로는 보내지 않습니다. 끝나면 '답안 받기'로 `review-<이름>-<sample_id>.json`을 받아 담당자에게 보냅니다. 다른 기기에서 이어 할 때는 '답안 불러오기'로 그 파일을 엽니다.
+- `import`는 답안의 `sample_id`가 지금 `sample.json`과 다르면 거부합니다. `export --force`로 샘플을 다시 만들었다면 사이트도 다시 배포해야 합니다.
+- 배포: `cd testbed/output/<dataset>/feature_eval/review/site` 후 `npx vercel deploy`. 페이지에 가족 테스트 데이터(사진·캡션)가 들어 있으니 URL은 검수자에게만 공유하세요. `vercel.json`이 검색 노출(`noindex`)과 다른 사이트의 iframe 삽입을 막습니다.
 
 ## 정답 파일
 

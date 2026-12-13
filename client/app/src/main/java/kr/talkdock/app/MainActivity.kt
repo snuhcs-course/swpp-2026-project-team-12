@@ -42,7 +42,9 @@ import kr.talkdock.app.ui.VoiceRecordingView
 import kr.talkdock.app.ui.IconView
 import kr.talkdock.app.ui.FeedCalendarSheet
 import kr.talkdock.app.ui.CommentComposer
+import kr.talkdock.app.ui.CommentSheetView
 import kr.talkdock.app.ui.ElderReplyPanel
+import kr.talkdock.app.ui.BugReportDialog
 import kr.talkdock.app.ui.PostQuestionPanel
 import kr.talkdock.app.ui.FamilyMemoryPanel
 import kr.talkdock.app.ui.FloatingAssistantView
@@ -88,6 +90,8 @@ class MainActivity : ComponentActivity() {
     private var recorder: Recorder? = null
     private var recording: File? = null
     private val network = Executors.newSingleThreadExecutor()
+    // Its own queue, so a report still goes out while a slow request holds `network`.
+    private val reportSender = Executors.newSingleThreadExecutor()
     // Slow AI explanations must not queue ordinary comment requests behind them.
     private val summaries = Executors.newFixedThreadPool(2)
     private val questions = Executors.newFixedThreadPool(2)
@@ -110,6 +114,12 @@ class MainActivity : ComponentActivity() {
     private var session: JSONObject? = null
     private var room = JSONObject()
     private var screen = "welcome"
+    private lateinit var startupOperation: Telemetry.Operation
+    private var voiceOperation: Telemetry.Operation? = null
+    private var awaitingVoicePermission = false
+    private var pushDestination: Pair<Telemetry.Operation, String>? = null
+    private var firstFeedObserved = false
+    private val pendingPostTelemetry = mutableMapOf<Int, Telemetry.Operation>()
     private val voiceSamples = Executors.newFixedThreadPool(2)
     private val sampleCache = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.Future<ByteArray>>()
     private var sampleGeneration = 0
@@ -122,6 +132,7 @@ class MainActivity : ComponentActivity() {
     private var pageNumber = 0
     private var busy = false
     private var pendingPush: Map<String, String>? = null
+    private var feedNotice: View? = null
     private val pushPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         PushRegistration.sync(this)
     }
@@ -142,15 +153,20 @@ class MainActivity : ComponentActivity() {
     private var sheetPostingStatus: PostingStatusView? = null
     private class CommentTarget(val postId: Int, val composer: CommentComposer, val update: (List<JSONObject>) -> Unit)
     private var commentTarget: CommentTarget? = null
+    private var pendingCommentNotice: Int? = null
     private val commentRefreshes = mutableMapOf<Int, Int>()
     private var commentRefresh = 0
     private var pendingReplyPanel: ElderReplyPanel? = null
     private var pendingMemoryPanel: FamilyMemoryPanel? = null
     /** Elderly tab tour step: day-listen, day-previous, memory-example, memory-listen or memory-voice. */
     private var tabTour: String? = null
+    /** Elderly guide: the 댓글 달기 cue waits until the first post has been heard (or stopped). */
+    private var listenCueWaiting = false
     // LISTEN, LISTEN_COMMENT and ASK are the elderly first guide: listen, reply, ask, then write.
     private enum class GuideStep { READ, READING, COMPOSE, WRITING, REPLY, REPLYING, LISTEN, LISTEN_COMMENT, ASK }
     private var guideStep: GuideStep? = null
+    /** Elderly first guide: the reply opened from 댓글 달기 leads on to 소식 물어보기 once sent or closed. */
+    private var askAfterReply = false
     private var guideRoom = ""
     private var guidePostId = -1
     private var guideCue: TutorialCue? = null
@@ -197,6 +213,11 @@ class MainActivity : ComponentActivity() {
     private var treeDraft: FamilyTreeDraft? = null
     private var digestDate = LocalDate.now(ZoneId.of("Asia/Seoul")).toString()
     private var currentBack: (() -> Unit)? = null
+    /** The tab behind settings and account/room screens, scoped to the same signed-in family. */
+    private var mainTab = "home"
+    private var mainTabScope: String? = null
+    // Refreshing the same account's authentication token must not discard its tab history.
+    private fun mainTabOwner() = "${sessions.serverUrl()}:${session?.optInt("user_id")}:${room.optInt("id")}"
     private val large get() = session?.optBoolean("large", false) ?: false
     private val api get() = apiClient(session?.optString("token", "") ?: "", sessions.serverUrl(),
         room.optInt("id").takeIf { room.has("id") })
@@ -223,7 +244,7 @@ class MainActivity : ComponentActivity() {
             toast("사진은 모두 5장까지 추가할 수 있어요. 먼저 첨부 사진을 빼 주세요.")
             return
         }
-        async({ copyGalleryPhotos(uris) }, "선택한 사진을 확인하고 있어요.") { files ->
+        async({ copyGalleryPhotos(uris) }, "선택한 사진을 확인하고 있어요.", task = ApiFailureMessages.Task.PHOTO_PICK) { files ->
             val combined = selectedPhotos() + files
             photo = combined.first(); extraPhotos.clear(); extraPhotos.addAll(combined.drop(1)); composer()
         }
@@ -231,7 +252,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        ui = Ui(this); sessions = SessionStore(this); drafts = LocalDrafts(this); session = sessions.current()
+        Telemetry.initialize(applicationContext)
+        // Restore the saved screen mode first, so app_start's events already carry elder_mode.
+        sessions = SessionStore(this); session = sessions.current()
+        Telemetry.mode(session?.optBoolean("large", false))
+        startupOperation = Telemetry.start("app_start")
+        startupOperation.stage("app_created", fields = mapOf("reason" to if (state == null) "cold" else "recreated"))
+        ui = Ui(this); drafts = LocalDrafts(this)
         outgoing = ViewModelProvider(this)[OutgoingPosts::class.java]
         outgoing.onChange = ::updatePosting
         pendingPush = state?.getString("pendingPush")?.let { saved ->
@@ -285,10 +312,13 @@ class MainActivity : ComponentActivity() {
         }
         dailyVoicePurpose = state?.getString("dailyVoicePurpose")
         digestDate = state?.getString("digestDate") ?: digestDate
+        mainTab = state?.getString("mainTab")?.takeIf { it in setOf("home", "digest", "memories") } ?: "home"
+        mainTabScope = state?.getString("mainTabScope")
         if (state != null && state.getString("guideRoom") == replyKey()) {
             guideRoom = replyKey()
             guideStep = state.getString("guideStep")?.let { GuideStep.valueOf(it) }
             guidePostId = state.getInt("guidePostId", -1)
+            askAfterReply = state.getBoolean("askAfterReply", false)
         }
         val restoredScreen = state?.getString("screen")
         memoryTabState = matchingMemoryState(state?.getBundle("memories"))
@@ -348,6 +378,7 @@ class MainActivity : ComponentActivity() {
         out.putString("guideRoom", guideRoom)
         out.putString("guideStep", guideStep?.name)
         out.putInt("guidePostId", guidePostId)
+        out.putBoolean("askAfterReply", askAfterReply)
         out.putString("screen", screen); out.putString("photo", photo?.absolutePath)
         out.putStringArrayList("extraPhotos", ArrayList(extraPhotos.map { it.absolutePath }))
         out.putString("pendingPhoto", pendingPhoto?.absolutePath)
@@ -365,6 +396,8 @@ class MainActivity : ComponentActivity() {
         out.putBundle("dailyQuestion", dailyPanel?.snapshot() ?: dailyQuestionState)
         out.putString("dailyVoicePurpose", dailyVoicePurpose)
         out.putString("digestDate", digestDate)
+        out.putString("mainTab", mainTab)
+        out.putString("mainTabScope", mainTabScope)
         rememberMemories()?.let { out.putBundle("memories", it) }
         matchingMemoryState(memoryReturn)?.let { out.putBundle("memoryReturn", it) }
         if (screen in listOf("tree", "profile")) {
@@ -408,7 +441,7 @@ class MainActivity : ComponentActivity() {
         assistantDialog?.dismiss(); profileMenuDialog?.dismiss(); calendarDialog?.dismiss(); commentsDialog?.dismiss()
         stopPostAudio(); replyPreview?.stop(); summaries.shutdownNow(); questions.shutdownNow(); feedComments.shutdownNow(); feedUpdates.shutdownNow()
         voiceSamples.shutdownNow(); sampleCache.clear()
-        speaker.close(); recorder?.close(); recording?.delete(); network.shutdownNow(); imageLoader.close()
+        speaker.close(); recorder?.close(); recording?.delete(); network.shutdownNow(); reportSender.shutdownNow(); imageLoader.close()
         super.onDestroy()
     }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
@@ -444,22 +477,46 @@ class MainActivity : ComponentActivity() {
         val targetRoom = data["room_id"]?.toIntOrNull()?.takeIf { it > 0 } ?: return
         val targetPost = data["post_id"]?.toIntOrNull()?.takeIf { it > 0 } ?: return
         val targetQuestion = data["question_id"]?.toIntOrNull()?.takeIf { it > 0 }
+        val pushOperation = Telemetry.start("notification_open")
+        pushOperation.stage("notification_opened", fields = mapOf("notification_id" to data["event_id"].orEmpty()))
         val account = JSONObject(session!!.toString())
-        val client = apiClient(account.getString("token"), roomId = targetRoom)
+        val client = apiClient(account.getString("token"), roomId = targetRoom).tracked(pushOperation)
         async({
             val target = client.request("families/current/")
             val post = if (targetQuestion == null) client.request("posts/$targetPost/") else null
             target to post
-        }, "알림의 이야기를 열고 있어요.") { (target, post) ->
+        }, "알림의 이야기를 열고 있어요.", task = ApiFailureMessages.Task.NOTIFICATION, failure = handled@{ error ->
+            if (error is ApiException && error.status == 401) return@handled false  // shared re-login flow
+            // The current screen stays. A connection or server failure can reopen the same notification;
+            // a server explanation (e.g. the post was deleted) is shown as is.
+            val task = ApiFailureMessages.Task.NOTIFICATION
+            val failure = ApiFailureMessages.failure(task, error)
+            val dialog = AlertDialog.Builder(this).setTitle(task.title)
+            if (error is ApiException && failure == null) dialog.setMessage(error.message).setPositiveButton("확인", null)
+            else dialog.setMessage(failure?.body ?: (ApiFailureMessages.UNEXPECTED + "\n" + task.next))
+                .setPositiveButton("다시 열기") { _, _ -> pendingPush = data; openPushIfReady() }
+                .setNegativeButton("닫기", null)
+                .setNeutralButton("문제 신고") { _, _ -> openBugReport("notification_error", failure) }
+            dialog.show()
+            true
+        }) { (target, post) ->
             if (room.optInt("id") != targetRoom) resetRoomState()
             saveSession(account.put("room", target), large)
-            if (targetQuestion != null) dailyQuestions(saved = null, questionId = targetQuestion)
+            if (targetQuestion != null) {
+                pushDestination = pushOperation to data["event_id"].orEmpty()
+                dailyQuestions(saved = null, questionId = targetQuestion)
+            }
             else if (post != null) detail(post, focusComment = data["kind"] == "comment")
+            if (targetQuestion == null) root.post { pushOperation.stage("destination_shown", fields = mapOf("notification_id" to data["event_id"].orEmpty())) }
         }
     }
     private fun json(vararg pairs: Pair<String, Any>) = JSONObject().apply { pairs.forEach { put(it.first, it.second) } }
     private fun objects(array: JSONArray): List<JSONObject> = (0 until array.length()).map { array.getJSONObject(it) }
     private fun navigation(title: String, back: (() -> Unit)? = null, name: String) {
+        if (name in setOf("home", "digest", "memories")) {
+            mainTab = name
+            mainTabScope = mainTabOwner()
+        }
         postVoiceInput?.close(); postVoiceInput = null
         guideHandler.removeCallbacks(checkForReply)
         rememberMemories()
@@ -467,15 +524,20 @@ class MainActivity : ComponentActivity() {
         dailyPanel?.let { dailyQuestionState = it.snapshot() }; dailyPanel = null; dailyEntry = null
         photoAttachmentSheet?.dismiss(); photoAttachmentSheet = null
         closeAssistantMenu(); detailCard = null; detailPostAudio = null; commentTarget = null
+        pendingCommentNotice = null
         sheetPostingStatus = null
         assistantDialog?.dismiss(); profileMenuDialog?.dismiss(); commentsDialog?.dismiss()
+        // Leaving the screen ends a tab tour, and the first guide on screens it does not continue on.
+        val leavesGuide = name !in setOf("home", "post", "detail", "voice", "review", "roomSync") && guideStep != null
+        if (tabTour != null || leavesGuide) endTutorial(GuideEnd.INTERRUPTED)
         clearCue(); tabTour = null
         feedCards.clear()
         assistant = null; assistantPost = null; assistantViewport = null; feedPostTargets.clear()
         stopPostAudio(); replyPreview?.stop(); replyPreview = null
-        if (name !in setOf("home", "post", "detail", "voice", "review", "roomSync")) guideStep = null
+        if (leavesGuide) guideStep = null
         feedReady = false
         stopVoicePreview(); resetVoicePreview = null
+        Telemetry.screen(name)
         screen = name; pageNumber++; captionInput = null; currentBack = back
         voiceButton = null; voiceControlLabel = null; voiceWave = null
         speaker.stop(); recorder?.close(); recorder = null
@@ -531,7 +593,7 @@ class MainActivity : ComponentActivity() {
                 controls.addView(this, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)))
             }
             updateGuideVolume()
-            controls.addView(ui.iconButton("close", "안내 닫기", ::closeGuide).apply { tag = "guide-close" })
+            controls.addView(ui.iconButton("close", "안내 닫기") { closeGuide(GuideEnd.DISMISSED) }.apply { tag = "guide-close" })
             if (helpSlot != null) {
                 helpSlot.addView(controls, FrameLayout.LayoutParams(-2, -2))
             } else {
@@ -622,6 +684,10 @@ class MainActivity : ComponentActivity() {
         dailyPanel = DailyQuestionPanel(this, ui, large, api, questions, session!!.getInt("user_id"), room.getInt("id"),
             sessions.serverUrl(), restored, openToday,
             onSeen = { data ->
+                pushDestination?.let { (operation, notificationId) ->
+                    pushDestination = null
+                    root.post { operation.stage("destination_shown", fields = mapOf("notification_id" to notificationId)) }
+                }
                 if (data.optString("date") == LocalDate.now(ZoneId.of("Asia/Seoul")).toString()) {
                     dailyStatus = data
                     getSharedPreferences("talkdock-daily-questions", MODE_PRIVATE).edit()
@@ -894,11 +960,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    private fun <T> async(work: () -> T, message: String = "잠시만 기다려 주세요.", refresh: SwipeRefreshLayout? = null, showLoading: Boolean = true, failure: ((Throwable) -> Boolean)? = null, blockNavigation: Boolean = true, complete: (T) -> Unit) {
+    private fun <T> async(work: () -> T, message: String = "잠시만 기다려 주세요.", refresh: SwipeRefreshLayout? = null, showLoading: Boolean = true, failure: ((Throwable) -> Boolean)? = null, blockNavigation: Boolean = true, task: ApiFailureMessages.Task? = null, waitHint: String = TodakWaitingView.DEFAULT_HINT, complete: (T) -> Unit) {
         if (blockNavigation && busy) { refresh?.isRefreshing = false; return }
         if (blockNavigation) busy = true
         val number = pageNumber
-        val cover = if (refresh == null && showLoading) TodakWaitingView(this, message) else null
+        val cover = if (refresh == null && showLoading) TodakWaitingView(this, message, waitHint) else null
         if (cover != null) root.addView(cover, FrameLayout.LayoutParams(-1, -1))
         refresh?.isRefreshing = true
         network.execute {
@@ -921,20 +987,33 @@ class MainActivity : ComponentActivity() {
                             .setMessage("비밀번호를 입력해 다시 로그인해 주세요.")
                             .setPositiveButton("확인", null).show()
                     } else {
-                        val message = (error as? ApiException)?.message ?: "서버에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요."
-                        if (screen == "home" && refresh == null) { feedError(message); return@runOnUiThread }
+                        val failedTask = task ?: ApiFailureMessages.taskFor(screen)
+                        // Network and generic server failures name the failed task and the next step;
+                        // a server's own explanation (validation etc.) keeps its wording.
+                        val failure = ApiFailureMessages.failure(failedTask, error)
+                        val message = failure?.body ?: (error as? ApiException)?.message
+                            ?: (ApiFailureMessages.UNEXPECTED + "\n" + failedTask.next)
+                        // Only a failed feed request may replace the feed; other requests started on home
+                        // (a notification, a room switch) keep the feed and report in a dialog.
+                        if (screen == "home" && refresh == null && failedTask == ApiFailureMessages.Task.FEED) {
+                            feedError(message); return@runOnUiThread
+                        }
                         if (screen == "roomSync") {
                             content.removeAllViews()
                             ui.art(content, "grandchild_sad", 180); ui.gap(content, 20)
-                            heading("잠시 이용이 어려워요", message)
+                            heading(failure?.title ?: "잠시 이용이 어려워요", message)
                             ui.button(content, "다시 연결하기") { recreate() }
+                            ui.ghost(content, "문제 신고하기") { openBugReport("room_sync_error", failure) }
                             return@runOnUiThread
                         }
-                        val title = ApiFailureMessages.actionTitle(screen, (error as? ApiException)?.status ?: 0,
-                            connection = error is java.io.IOException || error.cause is java.io.IOException,
-                            timedOut = error is java.net.SocketTimeoutException || error.cause is java.net.SocketTimeoutException)
+                        val title = when {
+                            failure != null -> failure.title
+                            error !is ApiException -> failedTask.title
+                            else -> ApiFailureMessages.actionTitle(screen, error.status)
+                        }
                         AlertDialog.Builder(this).setTitle(title).setMessage(message)
-                            .setPositiveButton("확인", null).show()
+                            .setPositiveButton("확인", null)
+                            .setNeutralButton("문제 신고") { _, _ -> openBugReport("error_dialog", failure) }.show()
                     }
                 })
                 root.post { openPushIfReady() }
@@ -982,7 +1061,8 @@ class MainActivity : ComponentActivity() {
                 else upload.error?.let { error ->
                     val message = if ((error as? ApiException)?.status == 401)
                         "로그인이 만료되었어요. 작성한 댓글은 유지돼요. 다시 로그인해 주세요."
-                    else (error as? ApiException)?.message ?: "댓글을 보내지 못했어요. 작성한 내용은 유지돼요. 다시 시도해 주세요."
+                    else ApiFailureMessages.failure(ApiFailureMessages.Task.COMMENT, error)?.text
+                        ?: (error as? ApiException)?.message ?: ApiFailureMessages.Task.COMMENT.let { it.title + "\n" + it.next }
                     target.composer.showError(message)
                 }
             }
@@ -990,6 +1070,7 @@ class MainActivity : ComponentActivity() {
         outgoing.takeCompleted().forEach { (upload, response) ->
             if (scope != upload.scope) return@forEach
             if (upload.kind == OutgoingPosts.Kind.POST) {
+                pendingPostTelemetry[response.optInt("id")] = upload.operation
                 if (screen == "home") loadFeed(background = true)
                 else if (feedSnapshotScope == feedScope() && response.optInt("id") > 0) {
                     feedSnapshot?.let { snapshot ->
@@ -1005,7 +1086,12 @@ class MainActivity : ComponentActivity() {
                     if (target.composer.input.text.toString() == upload.text) target.composer.input.setText("")
                     target.composer.setSending(false)
                 }
-                if (guideStep == GuideStep.REPLYING && selectedPost?.optInt("id") == postId) closeGuide()
+                when {
+                    target != null -> target.composer.showSaved()
+                    screen == "detail" && selectedPost?.optInt("id") == postId -> pendingCommentNotice = postId
+                    screen == "home" && large -> feedCards.firstOrNull { it.post.optInt("id") == postId }?.showCommentSaved()
+                }
+                if (guideStep == GuideStep.REPLYING && selectedPost?.optInt("id") == postId) closeGuide(GuideEnd.SUCCESS)
                 refreshPostedComments(postId, scope)
             }
         }
@@ -1058,6 +1144,7 @@ class MainActivity : ComponentActivity() {
             feedCommentCache.clear(); feedAnchorId = null; clearFeedSnapshot()
         }
         sessions.save(value, big); session = value; room = value.optJSONObject("room") ?: JSONObject()
+        Telemetry.mode(big)
         configurePush()
         imageLoader.clear()
     }
@@ -1066,7 +1153,7 @@ class MainActivity : ComponentActivity() {
         val account = JSONObject((session ?: return).toString()).put("room", value.getJSONObject("room"))
         val expected = value.getJSONObject("room").getInt("id")
         val previous = room.optInt("id", -1)
-        async({ loadRoom(account) }, "가족방을 확인하고 있어요.") { current ->
+        async({ loadRoom(account) }, "가족방을 확인하고 있어요.", task = ApiFailureMessages.Task.ROOM_OPEN) { current ->
             saveSession(current, big)
             if (previous != room.optInt("id", -1)) resetRoomState()
             if (room.optInt("id", -1) == expected) complete()
@@ -1080,6 +1167,7 @@ class MainActivity : ComponentActivity() {
     }
     /** Drafts, the open post and the digest date belong to one room, so drop them when switching. */
     private fun resetRoomState() {
+        mainTab = "home"; mainTabScope = null
         stashPostDraft(); selectedPost = null
         dailyStatus = null; dailyQuestionState = null; dailyVoicePurpose = null; dailyPanel = null
         memoryTabState = null; memoryPanel = null; memoryReturn = null
@@ -1106,7 +1194,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun roomChoice() {
         val inRoom = room.has("id")
-        navigation("우리 가족방", if (inRoom) ({ home() }) else ({ welcome() }), name = "roomChoice")
+        navigation("우리 가족방", if (inRoom) ({ returnToMainTab() }) else ({ welcome() }), name = "roomChoice")
         val client = api
         async({ objects(client.request("families/").getJSONArray("rooms")) }, "가족방을 불러오고 있어요.", failure = {
             ui.ghost(content, "가족방 다시 불러오기") { roomChoice() }; false
@@ -1153,7 +1241,7 @@ class MainActivity : ComponentActivity() {
         if (room.optInt("id", -1) == id) return home()
         val account = JSONObject((session ?: return login()).toString()).put("room", JSONObject().put("id", id))
         val big = large
-        async({ loadRoom(account) }, "가족방을 열고 있어요.") { current ->
+        async({ loadRoom(account) }, "가족방을 열고 있어요.", task = ApiFailureMessages.Task.ROOM_OPEN) { current ->
             saveSession(current, big); resetRoomState()
             if (room.has("id")) home() else roomChoice()
         }
@@ -1210,11 +1298,11 @@ class MainActivity : ComponentActivity() {
             typeface = ui.font; setHintTextColor(ui.hintGray)
         }
         val confirmationError = inputError(confirmation)
-        ui.label(content, "성별 (필수)", 16f, true)
+        ui.label(content, "성별 (필수)", 16f, true); ui.gap(content, 8)  // same title gap as ui.input
         val genders = Spinner(this)
         genders.contentDescription = "성별 (필수)"
         genders.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("성별을 선택해 주세요", "남성", "여성"))
-        content.addView(genders, LinearLayout.LayoutParams(-1, ui.dp(56)))
+        addBoxedSpinner(content, genders)
         ui.gap(content)
         val voice = voicePicker(apiClient(), "소식을 읽어 줄 목소리 (선택)", null, registering = true)
         val elderChoice = CheckBox(this).apply { text = "어르신 화면으로 시작하기"; textSize = 18f; typeface = ui.font; minHeight = ui.dp(48) }
@@ -1273,6 +1361,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         ui.button(content, "새 계정 만들기", false) { register() }
+        ui.gap(content, 8)
+        // Testers stuck before signing in can still report; the server accepts reports without a login.
+        ui.ghost(content, "로그인이 안 되나요? 문제 신고하기") { openBugReport("login") }
     }
     private fun create() {
         navigation("우리 가족 방", { roomChoice() }, name = "create")
@@ -1301,7 +1392,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun invite(password: String? = null) {
-        navigation("가족 초대", { home() }, name = "invite")
+        navigation("가족 초대", { returnToMainTab() }, name = "invite")
         heading("가족 방이 준비됐어요.", "초대코드와 가족 방 비밀번호를 가족에게 알려 주세요.")
         ui.note(content, room.getString("name"))
         ui.gap(content, 24)
@@ -1405,7 +1496,8 @@ class MainActivity : ComponentActivity() {
         content.addView(big); ui.gap(content, 24)
         ui.button(content, "가족 방에 들어가기") {
             val data = draft.payload().put("invite_code", invitation.getString("invite_code")).put("password", invitation.getString("password"))
-            val client = api
+            val joinOperation = Telemetry.start("family_join")
+            val client = api.tracked(joinOperation)
             async({ client.request("families/join/", "POST", data) }, failure = { error ->
                 if (error is ApiException && error.status == 409) {
                     AlertDialog.Builder(this).setTitle("가계도가 변경되었어요")
@@ -1421,7 +1513,8 @@ class MainActivity : ComponentActivity() {
                 } else false
             }) {
                 treeDraft = null; invitation = JSONObject()
-                saveRoom(it, big.isChecked) { home() }
+                joinOperation.stage("server_saved")
+                saveRoom(it, big.isChecked) { home(); root.post { joinOperation.stage("room_shown") } }
             }
         }
     }
@@ -1430,7 +1523,7 @@ class MainActivity : ComponentActivity() {
     private fun loadFeed(refresh: SwipeRefreshLayout? = null, background: Boolean = false, afterSubmit: Boolean = false) {
         if (refresh != null) feedCommentCache.clear()
         if (refresh == null && !background) navigation("토닥", name = "home")
-        val client = api
+        val client = if (!firstFeedObserved) api.tracked(startupOperation) else api
         val scope = feedScope()
         val cached = feedSnapshot?.takeIf { feedSnapshotScope == scope }
         if (cached != null && refresh == null && !background) displayHome(JSONObject(cached.toString()), client)
@@ -1448,7 +1541,7 @@ class MainActivity : ComponentActivity() {
                 if (isDestroyed || number != pageNumber || request != feedRequest || scope != feedScope()) return@runOnUiThread
                 result.fold({ data ->
                     val changed = cached?.toString() != data.toString()
-                    feedSnapshot = JSONObject(data.toString()); feedSnapshotScope = scope
+                    feedSnapshot = JSONObject(data.toString()); feedSnapshotScope = scope; hideFeedNotice()
                     // Keep a live player or open comment sheet intact; the next visit uses the fresh snapshot.
                     // An elderly reply being written or recorded inside a card is also kept intact.
                     if (cached == null || refresh != null || (changed && commentsDialog == null && activePostAudio?.isPlaying != true &&
@@ -1466,8 +1559,9 @@ class MainActivity : ComponentActivity() {
                             sessions.removeCurrent(); session = null; room = JSONObject(); imageLoader.clear()
                             login(username, userId, big)
                         } else roomChoice()
-                    } else if (cached != null) toast("새 소식을 불러오지 못했어요. 아래로 당겨 다시 시도해 주세요.")
-                    else feedError((error as? ApiException)?.message ?: "인터넷 연결을 확인하고 다시 시도해 주세요.")
+                    } else if (cached != null) feedRefreshFailed(error)
+                    else feedError(ApiFailureMessages.failure(ApiFailureMessages.Task.FEED, error)?.body
+                        ?: (error as? ApiException)?.message ?: (ApiFailureMessages.UNEXPECTED + "\n" + ApiFailureMessages.Task.FEED.next))
                 })
                 root.post { openPushIfReady() }
             }
@@ -1484,6 +1578,15 @@ class MainActivity : ComponentActivity() {
 
     private fun displayHome(data: JSONObject, client: ApiClient) {
         feedReady = true
+        root.post {
+            if (!firstFeedObserved && screen == "home") {
+                firstFeedObserved = true
+                startupOperation.stage("first_feed_shown")
+            }
+            objects(data.getJSONArray("posts")).forEach { post ->
+                pendingPostTelemetry.remove(post.optInt("id"))?.stage("feed_shown")
+            }
+        }
         dailyStatus = data.optJSONObject("daily_question"); updateDailyEntry()
         if (dailyStatus != null && dailyStatus?.optString("title").isNullOrBlank()) loadDailyPreview(client)
         feedPostTargets.clear(); feedCards.clear(); content.removeAllViews()
@@ -1578,17 +1681,10 @@ class MainActivity : ComponentActivity() {
     /** A dialog leaves the scroll view and its reading position intact. */
     private fun openComments(post: JSONObject) {
         if (commentsDialog != null || busy) return
-        val dialog = Dialog(this); commentsDialog = dialog
-        val box = ui.column(20).apply { setBackgroundColor(ui.paper); isClickable = true }
-        val body = ui.column(); val footer = ui.column()
-        val sheet = FrameLayout(this).apply { setOnClickListener { dialog.dismiss() } }
-        sheet.addView(box, FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM))
-        val header = ui.row()
-        header.addView(ui.text("댓글", 23f, true), LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(ui.iconButton("close", "댓글 닫기") { dialog.dismiss() }); box.addView(header)
-        val status = newPostingStatus().also { sheetPostingStatus = it; box.addView(it); it.bind(currentUploads()) }
-        box.addView(ScrollView(this).apply { addView(body); tag = "comment-list-scroll" }, LinearLayout.LayoutParams(-1, 0, 1f))
-        box.addView(footer, LinearLayout.LayoutParams(-1, -2))
+        val dialog = Dialog(this, R.style.Theme_TalkDock_CommentSheet); commentsDialog = dialog
+        val sheet = CommentSheetView(this, ui) { dialog.dismiss() }
+        val body = sheet.body; val footer = sheet.footer
+        val status = newPostingStatus().also { sheetPostingStatus = it; sheet.statusHost.addView(it); it.bind(currentUploads()) }
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         dialog.setContentView(sheet); dialog.setOnDismissListener {
             if (commentsDialog === dialog) commentsDialog = null
@@ -1601,20 +1697,13 @@ class MainActivity : ComponentActivity() {
         dialog.show(); dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent); setGravity(Gravity.BOTTOM)
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(this, false)
-            setLayout(-1, -1); setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            setLayout(-1, -1)
+            // CommentSheetView positions the entire panel above IME insets. A second window
+            // resize/pan can otherwise push its title and close button off the top edge.
+            setSoftInputMode(if (android.os.Build.VERSION.SDK_INT >= 30)
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            else android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(sheet) { view, insets ->
-            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())
-            val bottom = maxOf(bars.bottom, ime.bottom)
-            val height = view.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-            box.layoutParams = (box.layoutParams as FrameLayout.LayoutParams).apply {
-                this.height = minOf((height * .75f).toInt(), height - bars.top - bottom).coerceAtLeast(0)
-                bottomMargin = bottom; leftMargin = bars.left; rightMargin = bars.right
-            }
-            insets
-        }
-        sheet.post { androidx.core.view.ViewCompat.requestApplyInsets(sheet) }
         val client = api; val number = pageNumber
         val postId = post.getInt("id")
         fun refresh() {
@@ -1630,16 +1719,12 @@ class MainActivity : ComponentActivity() {
                     body.removeAllViews()
                     result.fold({ (data, comments) ->
                         fun showComments(comments: List<JSONObject>) {
-                            body.removeAllViews()
-                            if (comments.isEmpty()) ui.label(body, "첫 댓글을 남겨 주세요.", 18f, color = ui.muted)
-                            comments.forEach { item ->
-                                ui.gap(body, 12); ui.label(body, item.optString("author_name"), 17f, true)
-                                ui.label(body, item.optString("text"), 18f); ui.line(body)
-                            }
+                            body.removeAllViews(); sheet.showCount(comments.size)
+                            ui.gap(body, 16); commentBubbles(body, comments)
                             post.put("comment_count", comments.size)
                             feedCards.firstOrNull { it.post.optInt("id") == postId }?.showComments(comments)
                         }
-                        val composer = CommentComposer(this, ui, large, title = "", compact = true,
+                        val composer = CommentComposer(this, ui, large, title = "", hintText = "댓글 남기기", compact = true,
                             onVoice = { dialog.dismiss(); voice(data) }) { text -> textComment(postId, text) }
                         footer.removeAllViews(); footer.addView(composer)
                         dialog.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM or android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -1723,8 +1808,28 @@ class MainActivity : ComponentActivity() {
         guideHelp?.visibility = if (visible) View.GONE else View.VISIBLE
     }
 
-    private fun closeGuide() {
+    /** One tutorial run, from its first cue until the guide closes; each cue shown is a stage. */
+    private var tutorialOperation: Telemetry.Operation? = null
+
+    /**
+     * How a tutorial run ended, recorded as the `closed` stage's result:
+     * - success: the user did the step the last cue asked for (posted, sent the reply, tapped the tour's last button).
+     * - dismissed: closed with 안내 닫기.
+     * - interrupted: anything else that ended it (another post's reply opened, reply closed unsent, left the screen).
+     */
+    private enum class GuideEnd(val result: String) { SUCCESS("success"), DISMISSED("dismissed"), INTERRUPTED("interrupted") }
+
+    /** Records the open tutorial run as ended; a no-op when no cue was shown. */
+    private fun endTutorial(end: GuideEnd) {
+        tutorialOperation?.stage("closed", result = end.result)
+        tutorialOperation = null
+    }
+
+    private fun closeGuide(end: GuideEnd) {
+        endTutorial(end)
         clearCue()
+        listenCueWaiting = false
+        askAfterReply = false
         guideStep = null
         tabTour = null
         setGuideControlsVisible(false)
@@ -1736,6 +1841,8 @@ class MainActivity : ComponentActivity() {
                         tapFirst: Boolean = false, reveal: Boolean = false) {
         if (foreground) narrator.present(line)
         if (guideCue?.target === target && androidx.core.view.ViewCompat.getStateDescription(target) == line.description) return
+        val tutorial = tutorialOperation ?: Telemetry.start("tutorial").also { tutorialOperation = it }
+        tutorial.stage(line.name.lowercase())  // e.g. elder_listen, comment, send_comment, elder_day
         guideCue?.clear()
         setGuideControlsVisible(true)
         val cue = TutorialCue(target, line.description, example, tapFirst)
@@ -1758,6 +1865,12 @@ class MainActivity : ComponentActivity() {
         val other = cards.firstOrNull { it.post.optInt("author_id") > 0 &&
             it.post.optInt("author_id") != session?.optInt("user_id") }
         val starting = manual || !seen(helpKey())
+        // The guided reply's card was redrawn (its reply area closed): go on to 소식 물어보기.
+        if (!starting && guideStep == GuideStep.REPLYING && askAfterReply) {
+            if (cards.any { it.replyOpen && it.post.optInt("id") == guidePostId }) return
+            askAfterReply = false
+            guideStep = GuideStep.ASK
+        }
         guideStep = when {
             starting -> if (cards.isEmpty()) GuideStep.COMPOSE else if (large) GuideStep.LISTEN else GuideStep.READ
             guideStep == GuideStep.READING -> GuideStep.COMPOSE
@@ -1779,7 +1892,9 @@ class MainActivity : ComponentActivity() {
             GuideStep.LISTEN_COMMENT -> {
                 val card = cards.firstOrNull { it.post.optInt("id") == guidePostId } ?: cards.first()
                 guidePostId = card.post.getInt("id")
-                showCue(card.replyAction ?: card, TutorialLine.ELDER_LISTEN_COMMENT, reveal = true)
+                // Still reading the post aloud: the cue follows when it ends.
+                if (card.audio.isPlaying) listenCueWaiting = true
+                else { listenCueWaiting = false; showCue(card.replyAction ?: card, TutorialLine.ELDER_LISTEN_COMMENT, reveal = true) }
             }
             GuideStep.ASK -> {
                 val card = cards.firstOrNull { it.post.optInt("id") == guidePostId }
@@ -1806,7 +1921,8 @@ class MainActivity : ComponentActivity() {
                 else showCue(card, TutorialLine.REPLY, reveal = true)
                 markSeen(replyKey())
             }
-            else -> closeGuide()
+            // No step applies any more (e.g. the composer was left unposted): the run did not finish.
+            else -> closeGuide(GuideEnd.INTERRUPTED)
         }
         scheduleReplyCheck()
     }
@@ -1843,6 +1959,8 @@ class MainActivity : ComponentActivity() {
         digestDate = date
         navigation("하루", { home() }, name = "digest")
         val client = api; val chosen = LocalDate.parse(date)
+        // One digest visit: screen_shown carries the summary state (ready, pending or empty), then listening.
+        val digestOperation = Telemetry.start("daily_digest")
         heading("우리 가족의 하루", if (large) "가족이 보낸 하루 이야기를 들어 보세요." else "달력에서 함께한 날을 골라 보세요.")
         async({
             val history = client.request("digests/history/")
@@ -1856,60 +1974,126 @@ class MainActivity : ComponentActivity() {
                     runCatching { OffsetDateTime.parse(it.optString("created_at")).atZoneSameInstant(ZoneId.of("Asia/Seoul")).toLocalDate() == chosen }.getOrDefault(false)
                 }
             Triple(days, summary, posts)
-        }) { (days, summary, posts) ->
-            if (large) { elderDigest(chosen, summary, posts, client); return@async }
+        }, "가족의 하루 이야기를 정리하고 있어요.", waitHint = TodakWaitingView.SLOW_HINT) { (days, summary, posts) ->
+            digestOperation.stage("screen_shown", fields = mapOf("reason" to summary.optString("status", "unknown"),
+                "count" to posts.size))
+            if (large) { elderDigest(chosen, summary, posts, client, digestOperation); return@async }
             content.addView(FeedCalendarSheet(this, ui, large, chosen, LocalDate.now(ZoneId.of("Asia/Seoul")), days,
                 allowEmptyDays = true) { picked -> digest(picked.toString()) })
             ui.gap(content, 20); ui.label(content, "${chosen.monthValue}월 ${chosen.dayOfMonth}일의 소식", 22f, true)
+            ui.gap(content, 12)  // the thumbnails would otherwise touch the heading
             val strip = ui.row(); val slider = HorizontalScrollView(this).apply { addView(strip) }
             posts.forEach { post ->
-                val image = ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.shape(ui.blush, 18); clipToOutline = true
-                    contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
-                    setOnClickListener { digestReturn = "digest"; detail(post) }
-                }
-                strip.addView(image, LinearLayout.LayoutParams(ui.dp(108), ui.dp(122)).apply { marginEnd = ui.dp(8) })
-                photoItems(post).firstOrNull()?.let { remotePhoto(image, post, it.getString("url"), thumbnail = true) }
+                strip.addView(dayThumbnail(post), LinearLayout.LayoutParams(ui.dp(108), ui.dp(122)).apply { marginEnd = ui.dp(8) })
             }
             content.addView(slider); ui.gap(content, 18)
             if (posts.isEmpty()) ui.note(content, "이날은 아직 올라온 소식이 없어요.", large)
-            ui.button(content, "오늘 이야기 보기", height = if (large) 70 else 56) { digestStory(date) }
+            ui.button(content, "오늘 이야기 보기", height = 56) { digestStory(date) }.apply {
+                tag = "digest-story-action"
+                layoutParams.height = ui.dp(56)
+            }
+            ui.gap(content, 12)
             val text = summary.optString("text")
             if (text.isNotBlank() && summary.optString("status") == "ready") {
-                content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, large,
-                    playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true).also { replyPreview = it })
+                content.addView(ReplyAudioButton(this, ui, digestSpeech(summary), client, speaker, summaries, large,
+                    playLabel = "오늘 이야기 듣기", stopLabel = "듣기 중지", primary = true,
+                    onPlay = { digestOperation.stage("playback_started") },
+                    onFinished = { digestOperation.stage("playback_ended") }, compactPrimary = true).also {
+                        replyPreview = it; it.tag = "digest-listen-action"
+                    })
             } else {
-                ui.ghost(content, "오늘 이야기 듣기") { toast("하루 요약이 준비되면 들을 수 있어요.") }
+                ui.ghost(content, "오늘 이야기 듣기", 56) { toast("하루 요약이 준비되면 들을 수 있어요.") }.apply {
+                    tag = "digest-listen-action"
+                    layoutParams = LinearLayout.LayoutParams(-1, ui.dp(56))
+                }
+                ui.gap(content, 12)
                 ui.note(content, if (summary.optString("status") == "pending") "오늘 " + summary.optString("digest_time", room.optString("digest_time", "21:00")) + "에 하루 요약이 도착해요." else "하루 요약이 준비되면 들을 수 있어요.", large)
             }
         }
     }
 
-    /** Elderly day view: no calendar, listening first, and one step back or forward at a time. */
-    private fun elderDigest(chosen: LocalDate, summary: JSONObject, posts: List<JSONObject>, client: ApiClient) {
+    /**
+     * One post in the day screen's thumbnail row. A post without photos shows its author's name, the same
+     * way the written story's tiles do, instead of an empty box.
+     */
+    private fun dayThumbnail(post: JSONObject): View = FrameLayout(this).apply {
+        background = ui.shape(ui.blush, 18); clipToOutline = true
+        contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
+        setOnClickListener { digestReturn = "digest"; detail(post) }
+        val photo = photoItems(post).firstOrNull()
+        if (photo != null) {
+            val image = ImageView(this@MainActivity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(image, FrameLayout.LayoutParams(-1, -1))
+            remotePhoto(image, post, photo.getString("url"), thumbnail = true)
+        } else addView(ui.text(post.optString("author_name").takeLast(2), if (large) 24f else 20f, true).apply {
+            gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /** A spinner in the same bordered box as ui.input, keeping the spinner's own dropdown arrow. */
+    private fun addBoxedSpinner(parent: LinearLayout, spinner: Spinner) {
+        val frame = FrameLayout(this).apply {
+            background = ui.shape(Color.WHITE, stroke = true); setPadding(ui.dp(8), 0, ui.dp(4), 0)
+        }
+        frame.addView(spinner, FrameLayout.LayoutParams(-1, -1))
+        parent.addView(frame, LinearLayout.LayoutParams(-1, ui.dp(56)))
+    }
+
+    /** Shared day navigation for the elderly preview and written story. */
+    private fun elderDaySteps(parent: LinearLayout, chosen: LocalDate, select: (LocalDate) -> Unit): View {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
-        val day = if (chosen == today) "오늘" else "${chosen.monthValue}월 ${chosen.dayOfMonth}일"
         val steps = ui.row()
         val previous = ui.ghost(steps, "◀ 전날", 64) {
-            if (!busy) { if (tabTour == "day-previous") closeGuide(); digest(chosen.minusDays(1).toString()) }
+            if (!busy) select(chosen.minusDays(1))
         }.apply {
             tag = "elder-day-previous"; contentDescription = "전날 이야기"
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = ui.dp(8) }
         }
-        ui.ghost(steps, "다음 날 ▶", 64) { if (!busy) digest(chosen.plusDays(1).toString()) }.apply {
+        ui.ghost(steps, "다음 날 ▶", 64) { if (!busy && chosen.isBefore(today)) select(chosen.plusDays(1)) }.apply {
             tag = "elder-day-next"; contentDescription = "다음 날 이야기"
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             isEnabled = chosen.isBefore(today); alpha = if (isEnabled) 1f else .4f
         }
-        content.addView(steps, LinearLayout.LayoutParams(-1, -2))
+        parent.addView(steps, LinearLayout.LayoutParams(-1, -2))
+        return previous
+    }
+
+    /** Elderly day view: browse the photos first, then listen to or read the same day's story. */
+    private fun elderDigest(chosen: LocalDate, summary: JSONObject, posts: List<JSONObject>, client: ApiClient,
+                            digestOperation: Telemetry.Operation) {
+        val day = if (chosen == LocalDate.now(ZoneId.of("Asia/Seoul"))) "오늘" else "${chosen.monthValue}월 ${chosen.dayOfMonth}일"
+        val previous = elderDaySteps(content, chosen) { picked ->
+            if (picked.isBefore(chosen) && (tabTour == "day-previous" || tabTour == "day-listening")) closeGuide(GuideEnd.SUCCESS)
+            digest(picked.toString())
+        }
         ui.gap(content, 20)
         ui.label(content, "${day}의 이야기", 26f, true).tag = "elder-day-title"
         ui.gap(content, 12)
+        if (posts.isNotEmpty()) {
+            ui.label(content, "${day} 올라온 소식 ${posts.size}개", 22f, true)
+            ui.gap(content, 8)
+            val strip = ui.row()
+            val slider = HorizontalScrollView(this).apply { tag = "elder-day-photos"; addView(strip) }
+            posts.forEach { post ->
+                strip.addView(dayThumbnail(post), LinearLayout.LayoutParams(ui.dp(120), ui.dp(136)).apply { marginEnd = ui.dp(8) })
+            }
+            content.addView(slider)
+            ui.gap(content, 20)
+        }
         val text = summary.optString("text")
         if (text.isNotBlank() && summary.optString("status") == "ready") {
-            content.addView(ReplyAudioButton(this, ui, text, client, speaker, summaries, true,
+            content.addView(ReplyAudioButton(this, ui, digestSpeech(summary), client, speaker, summaries, true,
                 playLabel = "${day} 이야기 듣기", stopLabel = "듣기 중지", primary = true,
-                onPlay = { if (tabTour == "day-listen") tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS) }).also {
+                onPlay = {
+                    digestOperation.stage("playback_started")
+                    if (tabTour == "day-listen") { tabTour = "day-listening"; clearCue() }
+                },
+                onFinished = {
+                    digestOperation.stage("playback_ended")
+                    if (tabTour == "day-listening") tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS)
+                }).also {
                     replyPreview = it; it.tag = "elder-day-listen"
                     if (startTabTour("digest")) tourCue("day-listen", it, TutorialLine.ELDER_DAY)
                 })
@@ -1919,24 +2103,10 @@ class MainActivity : ComponentActivity() {
             else -> "하루 이야기가 준비되면 들을 수 있어요."
         }, true)
         // Like the standard tab, the written day can always be opened; it explains a pending summary itself.
-        ui.button(content, "글로 읽기", false, 70) { digestStory(chosen.toString()) }
+        ui.gap(content, 12)  // the beige note and this beige button would otherwise read as one block
+        ui.button(content, "오늘 이야기 보기", false, 76) { digestStory(chosen.toString()) }.apply { textSize = 23f }
         // Without a summary to listen to, the tour starts at stepping back a day.
         if (tabTour == null && startTabTour("digest")) tourCue("day-previous", previous, TutorialLine.ELDER_DAY_PREVIOUS)
-        if (posts.isEmpty()) return
-        ui.gap(content, 24)
-        ui.label(content, "${day} 올라온 소식 ${posts.size}개", 22f, true)
-        ui.gap(content, 8)
-        val strip = ui.row(); val slider = HorizontalScrollView(this).apply { addView(strip) }
-        posts.forEach { post ->
-            val image = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.shape(ui.blush, 18); clipToOutline = true
-                contentDescription = post.optString("author_name") + "님의 소식 보기"; isClickable = true; isFocusable = true
-                setOnClickListener { digestReturn = "digest"; detail(post) }
-            }
-            strip.addView(image, LinearLayout.LayoutParams(ui.dp(120), ui.dp(136)).apply { marginEnd = ui.dp(8) })
-            photoItems(post).firstOrNull()?.let { remotePhoto(image, post, it.getString("url"), thumbnail = true) }
-        }
-        content.addView(slider)
     }
 
     /**
@@ -2017,12 +2187,13 @@ class MainActivity : ComponentActivity() {
                     pendingMemoryPanel = panel; narrator.interrupt()
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), microphoneCode)
                 },
-                beforeRecording = { if (tabTour == "memory-voice") closeGuide(); narrator.interrupt(); speaker.stop(); replyPreview?.stop() }) else null,
+                beforeRecording = { if (tabTour == "memory-voice" || tabTour == "memory-listening") closeGuide(GuideEnd.SUCCESS); narrator.interrupt(); speaker.stop(); replyPreview?.stop() }) else null,
             listen = if (large) ({ parent, answer ->
                 ui.gap(parent, 12)
                 parent.addView(ReplyAudioButton(this, ui, answer, api, speaker, summaries, true,
                     playLabel = "답변 듣기", stopLabel = "듣기 중지", primary = true,
-                    onPlay = { if (tabTour == "memory-listen") tourCue("memory-voice", memoryPanel?.findViewWithTag("memory-voice-start"), TutorialLine.ELDER_MEMORY) }).also {
+                    onPlay = { if (tabTour == "memory-listen") { tabTour = "memory-listening"; clearCue() } },
+                    onFinished = { if (tabTour == "memory-listening") tourCue("memory-voice", memoryPanel?.findViewWithTag("memory-voice-start"), TutorialLine.ELDER_MEMORY) }).also {
                         replyPreview = it
                         if (tabTour == "memory-example") tourCue("memory-listen", it, TutorialLine.ELDER_MEMORY_LISTEN)
                     })
@@ -2051,12 +2222,67 @@ class MainActivity : ComponentActivity() {
         val view = target ?: return
         view.post { if (tabTour == step && view.isAttachedToWindow && foreground) showCue(view, line, reveal = true) }
     }
+    /**
+     * A refresh failed while an earlier feed is on screen: the feed stays, and the user is told how to retry.
+     * The banner (not a toast, which disappears and is cut to two lines on Android 12+) is pinned above
+     * the feed, so the cause and the retry button stay visible at any restored scroll position.
+     */
+    private fun feedRefreshFailed(error: Throwable) {
+        val task = ApiFailureMessages.Task.FEED_REFRESH
+        hideFeedNotice()
+        val body = (assistantViewport as? SwipeRefreshLayout) ?: return
+        val cause = ApiFailureMessages.cause(error)?.line ?: (error as? ApiException)?.message ?: ApiFailureMessages.UNEXPECTED
+        // Stacked, not one row: beside a button and the close icon the text would be squeezed to a narrow
+        // column of many lines, especially in large-text mode.
+        val notice = ui.column().apply {
+            tag = "feed-refresh-notice"
+            background = ui.shape(ui.blush, 16)
+            setPadding(ui.dp(16), ui.dp(8), ui.dp(4), ui.dp(14))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val top = ui.row()
+        top.addView(ui.text(task.title, if (large) 20f else 16f, true), LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(ui.iconButton("close", "안내 닫기") { hideFeedNotice() })
+        notice.addView(top)
+        notice.addView(ui.text(cause, if (large) 18f else 14f, color = ui.muted),
+            LinearLayout.LayoutParams(-1, -2).apply { marginEnd = ui.dp(12) })
+        ui.ghost(notice, "다시 불러오기", if (large) 56 else 44) { home(body) }.layoutParams =
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(12); marginEnd = ui.dp(12) }
+        page.addView(notice, page.indexOfChild(body), LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = ui.dp(16); marginEnd = ui.dp(16); bottomMargin = ui.dp(4)
+        })
+        feedNotice = notice
+    }
+
+    private fun hideFeedNotice() {
+        feedNotice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }; feedNotice = null
+    }
+
+    /** Opens 문제 신고 over the current screen; [source] says where from, [failure] the error it came with. */
+    private fun openBugReport(source: String, failure: ApiFailureMessages.Failure? = null) {
+        if (isDestroyed || isFinishing) return
+        val shot = runCatching { captureScreen() }.getOrNull()  // offered only; sent when the tester ticks the box
+        BugReportDialog(this, ui, large, { if (session != null) api else apiClient() }, reportSender,
+            screen = screen, source = source, failure = failure, screenshot = shot).show()
+    }
+
+    /** The activity's own window at most 720 px wide; dialogs on top are separate windows and are not included. */
+    private fun captureScreen(): Bitmap? {
+        val view = window.decorView.rootView
+        if (view.width == 0 || view.height == 0) return null
+        val scale = minOf(1f, 720f / view.width)
+        val bitmap = Bitmap.createBitmap((view.width * scale).toInt(), (view.height * scale).toInt(), Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(bitmap).apply { scale(scale, scale); view.draw(this) }
+        return bitmap
+    }
+
     private fun feedError(message: String) {
         content.removeAllViews()
         ui.art(content, "grandchild_sad", 180); ui.gap(content, 20)
         heading("소식을 불러오지 못했어요", message)
         ui.button(content, "다시 불러오기") { home() }
         ui.button(content, "가족방으로", false) { roomChoice() }
+        ui.ghost(content, "문제 신고하기") { openBugReport("feed_error") }
     }
     private fun photoItems(post: JSONObject): List<JSONObject> {
         post.optJSONArray("images")?.let { return objects(it).filter { image -> image.optString("url").isNotBlank() } }
@@ -2165,16 +2391,7 @@ class MainActivity : ComponentActivity() {
                 ui.gap(commentList, 24)
                 ui.label(commentList, "댓글 ${comments.size}", if (large) 24f else 20f, true)
                 ui.gap(commentList, 20)
-                if (comments.isEmpty()) {
-                    ui.label(commentList, "첫 댓글을 남겨 주세요.", 17f, color = ui.muted)
-                    ui.gap(commentList, 16)
-                }
-                comments.forEach { c ->
-                    val bubble = ui.card(commentList, ui.blush, stroke = false)
-                    ui.label(bubble, c.getString("author_name") + " · " + c.getString("relationship"), 16f, true, ui.coralDeep)
-                    ui.gap(bubble, 8); ui.label(bubble, c.getString("text"), if (large) 23f else 18f)
-                    ui.gap(commentList, 12)
-                }
+                commentBubbles(commentList, comments)
             }
             showComments(latestComments(postId, revision, objects(data.getJSONArray("comments"))))
             ui.gap(content, 12)
@@ -2188,6 +2405,10 @@ class MainActivity : ComponentActivity() {
             val text = composer.input
             text.doAfterTextChanged { guideComment(composer) }
             commentTarget = CommentTarget(postId, composer, ::showComments)
+            if (pendingCommentNotice == postId) {
+                composer.showSaved()
+                pendingCommentNotice = null
+            }
             updatePosting()
             if (guideStep == GuideStep.REPLYING) guideComment(composer)
             if (guideStep == GuideStep.READING)
@@ -2359,7 +2580,7 @@ class MainActivity : ComponentActivity() {
             if (hasInvalidPhoto) { toast("읽을 수 없는 사진을 다시 선택해 주세요."); return@button }
             val scope = postingScope() ?: return@button
             narrator.interrupt()
-            if (guideStep == GuideStep.WRITING) closeGuide()
+            if (guideStep == GuideStep.WRITING) closeGuide(GuideEnd.SUCCESS)
             resetPhotoDraft(); drafts.clearPost(scope)
             outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.POST, draft,
                 thumbnail = previews.firstOrNull(), files = files) { client, progress ->
@@ -2420,9 +2641,22 @@ class MainActivity : ComponentActivity() {
         activePostAudio = null
     }
     /** Elderly feed: open the reply area inside the card; a second tap closes it. */
+    /** Ends a guided reply: the elderly first guide goes on to 소식 물어보기, any other reply guide closes. */
+    /** sent = the reply area closed because the reply was sent, not because it was closed unsent. */
+    private fun finishReplyGuide(postId: Int, sent: Boolean) {
+        if (guideStep != GuideStep.REPLYING) return
+        if (!askAfterReply || postId != guidePostId) { closeGuide(if (sent) GuideEnd.SUCCESS else GuideEnd.INTERRUPTED); return }
+        askAfterReply = false
+        guideStep = GuideStep.ASK
+        clearCue()
+        // The summary stays open during the guide; if its button is redrawn, askShown points at it again.
+        feedCards.firstOrNull { it.post.optInt("id") == guidePostId }?.audio
+            ?.findViewWithTag<View>("post-audio-ask")?.let { showCue(it, TutorialLine.ELDER_ASK, reveal = true) }
+    }
+
     private fun toggleInlineReply(card: FeedPostCard) {
         if (busy || screen != "home") return
-        if (card.replyOpen) { card.hideReply(); return }
+        if (card.replyOpen) { card.hideReply(); finishReplyGuide(card.post.optInt("id"), sent = false); return }
         feedCards.filter { it !== card && it.replyOpen }.forEach { it.hideReply() }
         val post = card.post
         val tour = guideStep == GuideStep.LISTEN_COMMENT && guidePostId == post.optInt("id")
@@ -2432,9 +2666,11 @@ class MainActivity : ComponentActivity() {
         if (!tour) card.audio.dismiss()
         if (post.optInt("author_id") > 0 && post.optInt("author_id") != session?.optInt("user_id")) markSeen(replyKey())
         // The reply tutorial continues inside the card: comment field, then send.
-        val guided = guideStep in setOf(GuideStep.REPLY, GuideStep.REPLYING) && guidePostId == post.optInt("id")
-        if (tour) { guideStep = GuideStep.ASK; clearCue() }
-        else if (guided) { guideStep = GuideStep.REPLYING; clearCue() } else if (guideStep != null) closeGuide()
+        // In the elderly first guide it also leads on to 소식 물어보기 after the comment is sent or closed.
+        val guided = tour || guideStep in setOf(GuideStep.REPLY, GuideStep.REPLYING) && guidePostId == post.optInt("id")
+        if (guided) { askAfterReply = tour || askAfterReply; guideStep = GuideStep.REPLYING; clearCue() }
+        // Opening another post's reply leaves the guided step unfinished.
+        else if (guideStep != null) closeGuide(GuideEnd.INTERRUPTED)
         val panel = card.reply ?: ElderReplyPanel(this, ui, post, api, summaries,
             hasMicrophone = { checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED },
             requestMicrophone = { pending ->
@@ -2442,7 +2678,7 @@ class MainActivity : ComponentActivity() {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), microphoneCode)
             },
             beforeRecording = { narrator.interrupt(); stopPostAudio() },
-            close = { card.hideReply(); if (guideStep == GuideStep.REPLYING) closeGuide() },
+            close = { card.hideReply(); finishReplyGuide(post.optInt("id"), sent = false) },
             login = {
                 val username = session?.optString("username").orEmpty()
                 val userId = session?.optInt("user_id"); val big = large
@@ -2452,19 +2688,17 @@ class MainActivity : ComponentActivity() {
             // Same background queue as other comments: the status bar shows progress and retry,
             // and the card's comments refresh when the send completes.
             submitText = { text ->
-                if (guideStep == GuideStep.REPLYING) closeGuide()
+                // textComment interrupts the narrator, so the next cue's voice starts after it.
                 card.hideReply(); textComment(post.getInt("id"), text)
+                finishReplyGuide(post.optInt("id"), sent = true)
             },
-            submitVoice = { draft ->
+            submitVoice = { draft, text ->
                 val scope = postingScope()
                 if (scope != null) {
-                    if (guideStep == GuideStep.REPLYING) closeGuide()
                     card.hideReply(); narrator.interrupt()
-                    val draftId = draft.getInt("id")
-                    outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY,
-                        draft.optString("converted").ifBlank { draft.optString("recognized") }, post.getInt("id")) { client, _ ->
-                        client.request("replies/$draftId/send/", "POST", JSONObject())
-                    }, postingClient())
+                    finishReplyGuide(post.optInt("id"), sent = true)
+                    enqueueVoiceComment(scope, post.getInt("id"), draft, text,
+                        Telemetry.resume(draft.optString("_telemetry_operation_id"), "voice_reply"))
                 }
             })
         if (card.reply == null) keepCommentDraft(post.getInt("id"), panel.composer)
@@ -2473,7 +2707,6 @@ class MainActivity : ComponentActivity() {
         }
         card.showReply(panel)
         if (guided) panel.post { if (panel.isAttachedToWindow) guideComment(panel.composer, reveal = true) }
-        if (tour) card.audio.findViewWithTag<View>("post-audio-ask")?.let { showCue(it, TutorialLine.ELDER_ASK, reveal = true) }
         panel.post {
             if (panel.isAttachedToWindow)
                 panel.requestRectangleOnScreen(Rect(0, 0, panel.width, minOf(panel.height, ui.dp(260))), false)
@@ -2487,12 +2720,12 @@ class MainActivity : ComponentActivity() {
             if (activePostAudio !== audio) stopPostAudio()
             activePostAudio = audio
             // Listening moves on from replying: close any reply area left open in the feed.
-            feedCards.filter { it.replyOpen }.forEach { it.hideReply() }
+            feedCards.filter { it.replyOpen }.forEach { it.hideReply(); finishReplyGuide(it.post.optInt("id"), sent = false) }
             if (guideStep == GuideStep.LISTEN && screen == "home" && post.optInt("id") == guidePostId) {
+                // Point at 댓글 달기 only after the summary has been read (see playbackChanged).
                 guideStep = GuideStep.LISTEN_COMMENT
-                feedCards.firstOrNull { it.post.optInt("id") == guidePostId }?.replyAction?.let {
-                    showCue(it, TutorialLine.ELDER_LISTEN_COMMENT, reveal = true)
-                }
+                listenCueWaiting = true
+                clearCue()
             }
         },
         login = {
@@ -2502,9 +2735,20 @@ class MainActivity : ComponentActivity() {
             login(username, userId, big)
         },
         playbackChanged = { updateAssistantContext() },
+        finished = {
+            if (listenCueWaiting && guideStep == GuideStep.LISTEN_COMMENT && screen == "home" && post.optInt("id") == guidePostId) {
+                listenCueWaiting = false
+                feedCards.firstOrNull { it.post.optInt("id") == guidePostId }?.replyAction?.let {
+                    showCue(it, TutorialLine.ELDER_LISTEN_COMMENT, reveal = true)
+                }
+            }
+        },
         ask = if (large) ({ if (!busy) {
             // Elderly guide: asking is the last step before writing, shown once the question window closes.
-            if (guideStep == GuideStep.ASK && guidePostId == post.optInt("id")) {
+            // Asking before the guided comment is sent also counts as this step.
+            val replyingFirst = guideStep == GuideStep.REPLYING && askAfterReply
+            if ((guideStep == GuideStep.ASK || replyingFirst) && guidePostId == post.optInt("id")) {
+                askAfterReply = false
                 guideStep = GuideStep.READING; clearCue()
                 feedCards.firstOrNull { it.post.optInt("id") == guidePostId }?.hideReply()
             }
@@ -2550,22 +2794,24 @@ class MainActivity : ComponentActivity() {
                     if (audio == null) toast("조금 더 길게 다시 말씀해 주세요.")
                     else {
                         val client = api
-                        async({ client.transcribe(post.getInt("id"), audio) }, "말씀을 글로 바꾸고 있어요.", failure = { error ->
+                        async({ client.tracked(voiceOperation ?: Telemetry.start("voice_reply")).transcribe(post.getInt("id"), audio) }, "말씀을 글로 바꾸고 있어요.", failure = { error ->
                             val status = (error as? ApiException)?.status ?: 0
                             if (status in setOf(401, 403, 404) || (error as? ApiException)?.isMaintenance == true) false
                             else {
                                 val rerecord = status in setOf(400, 413, 415, 422)
-                                val title = ApiFailureMessages.actionTitle("voice", status,
-                                    connection = error is java.io.IOException || error.cause is java.io.IOException,
-                                    timedOut = error is java.net.SocketTimeoutException || error.cause is java.net.SocketTimeoutException)
+                                val failure = ApiFailureMessages.failure(ApiFailureMessages.Task.VOICE_REPLY, error)
+                                val title = failure?.title ?: if (error is ApiException) ApiFailureMessages.actionTitle("voice", status)
+                                    else ApiFailureMessages.Task.VOICE_REPLY.title
                                 AlertDialog.Builder(this@MainActivity).setTitle(title)
-                                    .setMessage(error.message ?: "말씀을 글로 바꾸지 못했어요. 다시 시도해 주세요.")
+                                    .setMessage(failure?.body ?: (error as? ApiException)?.message
+                                        ?: (ApiFailureMessages.UNEXPECTED + "\n" + ApiFailureMessages.Task.VOICE_REPLY.next))
                                     .setPositiveButton(if (rerecord) "다시 말하기" else "다시 시도") { _, _ ->
                                         if (rerecord) voice(post, voiceFromDetail) else voiceButton?.performClick()
                                     }.setNegativeButton("나중에", null).show()
                                 true
                             }
                         }) {
+                            voiceOperation?.stage("stt_completed")
                             recognized = it.getString("recognized"); voiceText?.text = recognized
                             voiceStatus?.text = "이렇게 들었어요."
                             audio.delete(); recording = null; prepareVoice(post)
@@ -2595,13 +2841,16 @@ class MainActivity : ComponentActivity() {
     private fun startVoice(post: JSONObject) {
         narrator.interrupt()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            voiceOperation = Telemetry.start("voice_reply"); awaitingVoicePermission = true
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), microphoneCode); return
         }
+        if (!awaitingVoicePermission) voiceOperation = Telemetry.start("voice_reply")
+        awaitingVoicePermission = false
         recognized = ""; speaker.stop(); recording?.delete(); recording = null
         recorder?.close()
         val number = pageNumber
         recorder = Recorder(this) { runOnUiThread { if (number == pageNumber) finishRecording() } }
-        runCatching { recorder?.start() }.fold({
+        runCatching { recorder?.start(voiceOperation); voiceOperation = recorder?.operation }.fold({
             voiceStartedAt = android.os.SystemClock.elapsedRealtime()
             voiceState("말하기 마치기", true)
             voiceStatus?.text = "듣고 있어요"
@@ -2610,6 +2859,10 @@ class MainActivity : ComponentActivity() {
     }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (permissions.contains(Manifest.permission.RECORD_AUDIO) && pendingReplyPanel == null && pendingMemoryPanel == null) {
+            voiceOperation?.stage("microphone_permission", if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) "success" else "error",
+                fields = mapOf("error_code" to if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) "none" else "permission_denied"))
+        }
         if (code == microphoneCode) {
             if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED && screen == "post" && foreground) postVoiceInput?.start()
             else if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED && screen == "voice" && foreground) selectedPost?.let { startVoice(it) }
@@ -2641,39 +2894,55 @@ class MainActivity : ComponentActivity() {
             toast("글로 바꿨어요. 내용을 확인한 뒤 보내 주세요.")
             return
         }
-        val client = api; val data = json("recognized" to recognized)
-        async({ client.request("posts/" + post.getInt("id") + "/replies/prepare/", "POST", data) }, "가족에게 전할 댓글을 정리하고 있어요.") { review(post, it) }
+        val client = api.tracked(voiceOperation ?: Telemetry.start("voice_reply")); val data = json("recognized" to recognized)
+        async({ client.request("posts/" + post.getInt("id") + "/replies/prepare/", "POST", data) }, "가족에게 전할 댓글을 정리하고 있어요.", task = ApiFailureMessages.Task.REPLY_PREPARE, waitHint = TodakWaitingView.SLOW_HINT) { review(post, it) }
     }
     private fun review(post: JSONObject, draft: JSONObject) {
+        voiceOperation?.stage("draft_shown")
         navigation("답장 확인", { voice(post, voiceFromDetail) }, name = "review")
         heading("이렇게 전할까요?", "보내기를 누르면 가족 모두가 볼 수 있어요.")
         author(content, post); postPhotos(content, post); ui.gap(content, 24)
-        if (post.optString("caption").isNotBlank()) ui.note(content, post.getString("caption"), large)
+        if (post.optString("caption").isNotBlank()) { ui.note(content, post.getString("caption"), large); ui.gap(content, 20) }
         ui.label(content, "내가 한 말", 18f, color = ui.muted); ui.gap(content, 8)
         ui.note(content, draft.getString("recognized"), true); ui.gap(content, 24)
         val replyHeading = ui.row(); content.addView(replyHeading)
         replyHeading.addView(ui.text("가족에게 전할 댓글", if (large) 22f else 18f, color = ui.muted),
             LinearLayout.LayoutParams(0, -2, 1f))
-        replyHeading.addView(ReplyAudioButton(this, ui, draft.getString("converted"), api, speaker, summaries, large, onPlay = narrator::interrupt).also { replyPreview = it })
-        ui.gap(content, 8)
-        ui.note(content, draft.getString("converted"), true); ui.gap(content, 24)
+        val suggested = draft.optString("converted").ifBlank { draft.optString("recognized") }
+        val commentInput = ui.voiceCommentInput(content, suggested, large)
+        val preview = ReplyAudioButton(this, ui, suggested, api, speaker, summaries, large,
+            onPlay = narrator::interrupt, editedText = { commentInput.text.toString() })
+        replyHeading.addView(preview)
+        replyPreview = preview
         val send = ui.button(content, "가족에게 보내기", height = 76) {
             if (screen != "review") return@button
             val scope = postingScope() ?: return@button
-            val draftId = draft.getInt("id")
+            val text = commentInput.text.toString()
+            if (text.isBlank() || text.length > 2000) {
+                commentInput.error = "댓글을 1자 이상 2,000자 이하로 입력해 주세요."
+                return@button
+            }
             narrator.interrupt()
-            if (guideStep == GuideStep.REPLYING) closeGuide()
-            outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, draft.getString("converted"),
-                post.getInt("id")) { client, _ ->
-                client.request("replies/$draftId/send/", "POST", JSONObject())
-            }, postingClient())
+            if (guideStep == GuideStep.REPLYING) closeGuide(GuideEnd.SUCCESS)
+            enqueueVoiceComment(scope, post.getInt("id"), draft, text, voiceOperation ?: Telemetry.start("voice_reply"))
             detail(post, afterSubmit = true)
         }
         if (guideStep == GuideStep.REPLYING) showCue(send, TutorialLine.SEND_VOICE)
         ui.button(content, "다시 말하기", false, 76) { voice(post, voiceFromDetail) }
     }
+    private fun enqueueVoiceComment(scope: PostingScope, postId: Int, draft: JSONObject, text: String,
+                                    operation: Telemetry.Operation) {
+        val draftId = draft.getInt("id")
+        val suggested = draft.optString("converted").ifBlank { draft.optString("recognized") }
+        operation.stage("draft_confirmed", fields = mapOf("draft_edited" to (text != suggested)))
+        outgoing.submit(OutgoingPosts.Upload(scope, OutgoingPosts.Kind.VOICE_REPLY, text, postId,
+            operation = operation) { client, _ ->
+            client.request("replies/$draftId/send/", "POST", json("text" to text))
+        }, postingClient())
+    }
+
     /** Calendar shortcut from the main header: any past or current day opens that day's collected posts. */
-    private fun pickFeedDate() {
+    private fun pickFeedDate(select: (LocalDate) -> Unit = { digest(it.toString()) }) {
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
         val selected = runCatching { LocalDate.parse(digestDate) }.getOrDefault(today).let { if (it.isAfter(today)) today else it }
         if (calendarDialog != null) return
@@ -2683,21 +2952,23 @@ class MainActivity : ComponentActivity() {
         // A failed date list must not replace the feed with the home error screen; maintenance and 401 keep their shared handling.
         async({ client.request("digests/history/") }, showLoading = false, failure = { error ->
             val handled = !(error is ApiException && error.status == 401)
-            if (handled) toast((error as? ApiException)?.message ?: "날짜 목록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")
+            // Two-line toast: a longer one is cut off before the next step on Android 12+.
+            if (handled) toast(if (ApiFailureMessages.cause(error) != null) ApiFailureMessages.DIGEST_DATES_TOAST
+                else (error as? ApiException)?.message ?: ApiFailureMessages.DIGEST_DATES_TOAST)
             handled
         }) { data ->
             val list = data.optJSONArray("dates") ?: org.json.JSONArray()
             val available = (0 until list.length()).mapNotNull { runCatching { LocalDate.parse(list.getString(it)) }.getOrNull() }.toSet()
-            showFeedCalendar(selected, today, available + today)
+            showFeedCalendar(selected, today, available + today, select)
         }
     }
 
-    private fun showFeedCalendar(selected: LocalDate, today: LocalDate, available: Set<LocalDate>) {
+    private fun showFeedCalendar(selected: LocalDate, today: LocalDate, available: Set<LocalDate>, select: (LocalDate) -> Unit) {
         if (calendarDialog != null) return
         val dialog = Dialog(this)
         calendarDialog = dialog
         dialog.setContentView(FeedCalendarSheet(this, ui, large, selected, today, available) { day ->
-            dialog.dismiss(); digest(day.toString())
+            dialog.dismiss(); select(day)
         })
         dialog.setOnDismissListener { if (calendarDialog === dialog) calendarDialog = null; updateAssistantContext() }
         dialog.show()
@@ -2706,6 +2977,22 @@ class MainActivity : ComponentActivity() {
             setGravity(Gravity.BOTTOM); setLayout(-1, -2); setDimAmount(.25f)
         }
         updateAssistantContext()
+    }
+
+    /** Spoken digest: names in plain words, since the TTS model skips the bracketed "[관계 - 이름]" tag. */
+    private fun digestSpeech(digest: JSONObject): String =
+        digest.optString("speech_text").ifBlank { digest.optString("text") }
+
+    /** Post comments in the post detail screen and the feed's comment sheet. */
+    private fun commentBubbles(parent: LinearLayout, comments: List<JSONObject>) {
+        if (comments.isEmpty()) {
+            ui.label(parent, "첫 댓글을 남겨 주세요.", 17f, color = ui.muted)
+            ui.gap(parent, 16)
+        }
+        comments.forEach { c ->
+            ui.commentBubble(parent, c.optString("author_name") + " · " + c.optString("relationship"),
+                c.optString("text"), if (large) 23f else 18f, if (large) 20f else 16f)
+        }
     }
 
     /**
@@ -2729,13 +3016,19 @@ class MainActivity : ComponentActivity() {
         digestDate = date
         navigation("오늘의 이야기", { digest(date) }, name = "story")
         val client = api
+        val chosen = LocalDate.parse(date)
+        if (large) {
+            elderDaySteps(content, chosen) { digestStory(it.toString()) }
+            ui.gap(content, 12)
+        }
         val letter = ui.card(content, ui.paper, padding = if (large) 20 else 22, stroke = false)
         val formattedDate = runCatching { LocalDate.parse(date).format(DateTimeFormatter.ofPattern("M월 d일 EEEE", java.util.Locale.KOREAN)) }.getOrDefault(date)
         val datePicker = ui.row().apply {
             gravity = Gravity.CENTER; minimumHeight = ui.dp(48); isClickable = true; isFocusable = true
+            tag = "digest-story-date"
             contentDescription = "하루 요약 날짜 선택, $formattedDate"
-            // Same calendar sheet as the header button, opened on the day being shown.
-            setOnClickListener { if (!busy) pickFeedDate() }
+            // Keep day stepping and a direct calendar jump in both screen modes.
+            setOnClickListener { if (!busy) pickFeedDate { digestStory(it.toString()) } }
         }
         datePicker.addView(ui.text(formattedDate, if (large) 20f else 16f, color = ui.muted).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -2750,7 +3043,8 @@ class MainActivity : ComponentActivity() {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(8) }
         }
         ui.gap(letter, 24)
-        async({ if (retry) client.request("digests/", "POST", json("date" to date)) else client.request("digests/?date=" + date) }) { data ->
+        async({ if (retry) client.request("digests/", "POST", json("date" to date)) else client.request("digests/?date=" + date) }, "가족의 하루 이야기를 정리하고 있어요.",
+            waitHint = TodakWaitingView.SLOW_HINT) { data ->
             when (data.getString("status")) {
                 "ready" -> {
                     val posts = objects(data.getJSONArray("posts"))
@@ -2803,7 +3097,7 @@ class MainActivity : ComponentActivity() {
                         setLineSpacing(ui.dp(5).toFloat(), 1.25f); text = digestParagraphs(data.getString("text"))
                     }
                     ui.gap(letter, 26)
-                    val playback = ReplyAudioButton(this, ui, data.getString("text"), client, speaker, summaries, large,
+                    val playback = ReplyAudioButton(this, ui, digestSpeech(data), client, speaker, summaries, large,
                         playLabel = "오늘 이야기 듣기", stopLabel = "하루 요약 듣기 중지", primary = true).also { replyPreview = it }
                     letter.addView(playback)
                 }
@@ -2825,6 +3119,7 @@ class MainActivity : ComponentActivity() {
         name.filters = arrayOf(android.text.InputFilter.LengthFilter(40))
         val voice = voicePicker(api, "소식을 읽어 줄 목소리", account.optString("tts_voice"))
         ui.label(content, "비밀번호를 바꿀 때만 아래 두 칸을 입력해 주세요. 변경하면 다른 기기에서는 다시 로그인해야 해요.", 17f, color = ui.muted)
+        ui.gap(content, 12)  // the hint and the next field title would otherwise touch
         val current = ui.input(content, "현재 비밀번호", "변경할 때만 입력", password = true)
         val replacement = ui.input(content, "새 비밀번호", "숫자를 포함한 10자 이상", password = true).apply { typeface = ui.font; setHintTextColor(ui.hintGray) }
         ui.button(content, "수정 내용 저장하기") {
@@ -2855,8 +3150,9 @@ class MainActivity : ComponentActivity() {
         val box = ui.column().apply { visibility = View.GONE }
         ui.label(box, title, if (registering) 16f else 18f, true)
         val note = if (registering) ui.label(box, "", 15f, color = ui.muted) else null
+        ui.gap(box, 8)  // same title gap as ui.input
         val spinner = Spinner(this).apply { contentDescription = title }
-        box.addView(spinner, LinearLayout.LayoutParams(-1, ui.dp(56)))
+        addBoxedSpinner(box, spinner)
         var keys = emptyList<String>()
         val status = ui.label(box, "", 17f, color = ui.muted).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -2948,8 +3244,18 @@ class MainActivity : ComponentActivity() {
         board.post { board.centerOn(draft.selectedId ?: draft.ownerId) }
     }
 
+    private fun returnToMainTab() {
+        if (session == null) { welcome(); return }
+        if (!room.has("id")) { roomChoice(); return }
+        when (mainTab.takeIf { mainTabScope == mainTabOwner() }) {
+            "digest" -> digest(digestDate)
+            "memories" -> familyMemories()
+            else -> home()
+        }
+    }
+
     private fun members() {
-        navigation("설정", { home() }, name = "members")
+        navigation("설정", { returnToMainTab() }, name = "members")
         val client = api
         async({ client.request("families/current/") }) { data ->
             room = data
@@ -2972,7 +3278,7 @@ class MainActivity : ComponentActivity() {
             fontChoice.addView(ui.text(if (large) "기본 화면으로 보기" else "어르신 화면으로 보기", if (large) 23f else 18f), LinearLayout.LayoutParams(0, -2, 1f))
             fontChoice.addView(IconView(this, "next", ui.ink), LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)))
             preferences.addView(fontChoice)
-            ui.label(preferences, "어르신 화면은 소식과 댓글을 크게 보여주고, 하루와 추억은 도우미에서 열어요.", 14f, color = ui.muted)
+            ui.label(preferences, "어르신 화면은 글씨와 버튼을 크게 보여주고, 소식마다 듣기와 댓글 버튼을 바로 보여줘요.", 14f, color = ui.muted)
             ui.button(preferences, "가족방 전환", false) { roomChoice() }
             ui.button(preferences, "계정 전환", false) { accounts() }
             ui.gap(content, 20)
@@ -3003,13 +3309,14 @@ class MainActivity : ComponentActivity() {
                     val parts = room.getString("digest_time").split(":")
                     TimePickerDialog(this, { _, h, m ->
                         val time = "%02d:%02d".format(h, m)
-                        async({ client.request("families/current/", "PATCH", json("digest_time" to time)) }) { room = it; members() }
+                        async({ client.request("families/current/", "PATCH", json("digest_time" to time)) }, task = ApiFailureMessages.Task.DIGEST_TIME) { room = it; members() }
                     }, parts[0].toInt(), parts[1].toInt(), true).show()
                 }
             }
+            ui.button(content, "문제 신고하기", false) { openBugReport("settings") }
             ui.button(content, "로그아웃", false) {
                 val client = api
-                async({ client.request("accounts/logout/", "POST", JSONObject()) }) {
+                async({ client.request("accounts/logout/", "POST", JSONObject()) }, task = ApiFailureMessages.Task.LOGOUT) {
                     session?.optInt("user_id")?.let { user -> drafts.clearAccount(sessions.serverUrl(), user).forEach { it.delete() } }
                     resetPhotoDraft(); postDraftScope = null
                     sessions.removeCurrent(); session = null; room = JSONObject(); imageLoader.clear(); welcome()
@@ -3018,7 +3325,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun accounts() {
-        navigation("이 휴대폰의 계정", { if (session == null) welcome() else if (room.has("id")) home() else roomChoice() }, name = "accounts")
+        navigation("이 휴대폰의 계정", { returnToMainTab() }, name = "accounts")
         heading("누구의 화면을 볼까요?", "이 휴대폰에서 로그인한 계정만 보여요.")
         sessions.all().forEach { account ->
             val name = account.getString("name") + " (" + account.getString("username") + ")" +

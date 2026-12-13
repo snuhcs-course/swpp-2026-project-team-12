@@ -146,6 +146,14 @@ class ScreenModesTest {
         ui.await { ui.cue("안내: 댓글 달기") }
         ui.screenshot("elder-03-guide-comment.png")
         ui.test.runOnMainSync { assertEquals("home", ui.currentScreen()); card().replyAction!!.performClick() }
+        // 댓글 달기 opens the reply area and guides the comment first; 소식 물어보기 waits until it is sent.
+        ui.await { ui.cue("안내: 댓글 입력") && card().replyOpen }
+        assertFalse(ui.cue("안내: 소식 물어보기"))
+        ui.test.runOnMainSync { ui.editor().setText("고마워!") }
+        ui.await { ui.cue("안내: 댓글 보내기") }
+        assertFalse(ui.cue("안내: 소식 물어보기"))
+        ui.test.runOnMainSync { ui.all().single { it.contentDescription == "댓글 보내기" }.performClick() }
+        ui.await { api.requests.count { it.method == "POST" && it.path == "/api/posts/42/comments/" } == 1 }
         // The summary stays open during the guide, so its 소식 물어보기 is the next step.
         // On a slow emulator the summary may still be loading; on failure, report the app state.
         try { ui.await(timeout = 15000) { ui.cue("안내: 소식 물어보기") } } catch (error: AssertionError) {
@@ -179,8 +187,8 @@ class ScreenModesTest {
         ui.await { ui.cue("안내: 소식 듣기") && ui.guideVisible() && !ui.helpVisible() }
         ui.dismissHelp()
         ui.await { ui.helpVisible() && !ui.guideVisible() }
-        assertTrue(api.requests.none { it.method == "POST" && it.path !in setOf("/api/speech/", "/api/notifications/device/") &&
-            !it.path.endsWith("/message/") })
+        assertTrue(api.requests.none { it.method == "POST" && it.path !in setOf("/api/speech/", "/api/notifications/device/",
+            "/api/posts/42/comments/") && !it.path.endsWith("/message/") })
     } }
 
     @Test fun elderlyTabsShowTheirShortGuideOnlyOnTheFirstVisit() = server().use { api -> UiHarness(api, family, large = true).use { ui ->
@@ -194,7 +202,7 @@ class ScreenModesTest {
         ui.await { ui.cue("안내: 지난 날 보기") }
         ui.screenshot("elder-07-day-tour-previous.png")
         ui.test.runOnMainSync { ui.all().single { it.tag == "elder-day-previous" }.performClick() }
-        ui.await { ui.has("글로 읽기") && ui.helpVisible() && !ui.guideVisible() }
+        ui.await { ui.has("오늘 이야기 보기") && ui.helpVisible() && !ui.guideVisible() }
         // Memories: a one-tap example question first.
         tab("memories"); ui.await { ui.cue("안내: 예시로 물어보기") }
         ui.screenshot("elder-08-memory-tour-example.png")
@@ -203,14 +211,14 @@ class ScreenModesTest {
         ui.screenshot("elder-09-memory-tour-answer.png")
         ui.test.runOnMainSync { ui.all().first { it.tag == "guide-close" && it.isShown }.performClick() }
         ui.await { ui.helpVisible() && !ui.guideVisible() }
-        tab("digest"); ui.await { ui.has("글로 읽기") }
+        tab("digest"); ui.await { ui.has("오늘 이야기 보기") }
         ui.test.runOnMainSync { assertTrue(!ui.cue("안내: 오늘 하루")) }
         tab("memories"); ui.await { ui.all().any { it.tag == "memory-voice-start" } }
         ui.test.runOnMainSync { assertTrue(!ui.cue("안내: 예시로 물어보기")) }
         // The same help button replays the guide of the tab it is pressed on.
         fun help() = ui.test.runOnMainSync { ui.all().single { it.tag == "elder-help" }.performClick() }
         help(); ui.await { ui.cue("안내: 예시로 물어보기") }
-        tab("digest"); ui.await { ui.has("글로 읽기") }
+        tab("digest"); ui.await { ui.has("오늘 이야기 보기") }
         help(); ui.await { ui.cue("안내: 오늘 하루") }
         tab("home"); ui.await { ui.all().filterIsInstance<FeedPostCard>().isNotEmpty() }
         help(); ui.await { ui.cue("안내: 소식 듣기") }
@@ -378,28 +386,6 @@ class ScreenModesTest {
             assertTrue(!ui.guideVisible())
         } }
     }
-
-    @Test fun elderlyCommentOpensInsideTheCardAndKeepsTheFeed() = server().use { api -> UiHarness(api, family, large = true).use { ui ->
-        ui.await { ui.guideVisible() }
-        ui.dismissHelp()
-        ui.await { ui.all().filterIsInstance<FeedPostCard>().size == 3 }
-        ui.test.runOnMainSync {
-            val card = ui.all().filterIsInstance<FeedPostCard>().single { it.post.getInt("id") == 2 }
-            ui.all().filterIsInstance<ScrollView>().first().scrollTo(0, card.top + 80)
-        }
-        ui.await { ui.all().filterIsInstance<FeedPostCard>().single { it.post.getInt("id") == 2 }.commentsLoaded }
-        ui.test.runOnMainSync {
-            val card = ui.all().filterIsInstance<FeedPostCard>().single { it.post.getInt("id") == 2 }
-            descendants(card).single { it.contentDescription == "댓글 달기" }.performClick()
-        }
-        ui.await { ui.all().filterIsInstance<FeedPostCard>().single { it.post.getInt("id") == 2 }.replyOpen }
-        ui.test.runOnMainSync {
-            assertEquals(3, ui.all().filterIsInstance<FeedPostCard>().size)
-            assertEquals("home", ui.currentScreen())
-            assertTrue(ui.has("좋은 하루 보내렴!"))
-        }
-        assertTrue(api.requests.none { it.method == "POST" && it.path != "/api/speech/" && it.path != "/api/notifications/device/" })
-    } }
 
     @Test fun invalidCommentResponseShowsRetryInsteadOfCrashing() = MockApi { request ->
         jsonReply(when (request.path) {

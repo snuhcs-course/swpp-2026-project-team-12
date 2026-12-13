@@ -21,6 +21,8 @@ ASSETS = {
     "local-drafts.js": "text/javascript; charset=utf-8",
     "assistant_character.png": "image/png",
     "icons.js": "text/javascript; charset=utf-8",
+    "comments.js": "text/javascript; charset=utf-8",
+    "bug-report.js": "text/javascript; charset=utf-8",
     "guided-help.js": "text/javascript; charset=utf-8",
     "voice-preview.js": "text/javascript; charset=utf-8",
     "ui-modes.js": "text/javascript; charset=utf-8",

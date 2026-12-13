@@ -41,9 +41,7 @@ The server reads process environment variables in `.env`.
 python backend/manage.py migrate
 python backend/manage.py runserver 127.0.0.1:8000
 
-# Run Graphiti Construction Worker
-python backend/manage.py run_construction_worker --family-id 12
-# Note that Searching Workers are automatically started when the first searching occurs.
+# Construction and search workers start automatically inside the web server.
 ```
 
 Open `client/` in Android Studio with JDK 21 and Android SDK 36. The debug app connects to `http://10.0.2.2:8000/api/` on an emulator. 
@@ -234,7 +232,15 @@ Graphiti stores each family's post history in Neo4j. Start Neo4j and configure
 
 ### Construction (storing posts)
 
-Run this in a separate terminal for each family and keep it running:
+The WSGI/ASGI server automatically starts a construction supervisor. It starts one
+background thread per existing family, and a committed new family wakes it to
+start that family's worker. Room creation does not wait for Neo4j or AI calls.
+Every 5 seconds the supervisor also discovers rooms created by other processes,
+restarts failed workers, and stops workers for deleted rooms. Existing rooms
+resume automatically after restarting the server.
+
+Set `GRAPHITI_AUTO_CONSTRUCTION=0` in `.env` and restart the server to manage
+construction manually instead:
 
 ```powershell
 python backend/manage.py run_construction_worker --family-id 12
@@ -243,13 +249,19 @@ python backend/manage.py run_construction_worker --family-id 12
 Uploading a post saves it to the app DB. The worker finds posts not yet stored in
 Graphiti, processes up to 100 author/caption records in creation order, then waits
 5 seconds before checking again. Uploads do not enqueue work directly.
-Add `--once` to process one batch and exit; use `Ctrl+C` to stop a running worker.
+The manual command accepts `--once` to process one batch and exit; use `Ctrl+C`
+to stop a manually started worker. The supervisor and manual command share the
+same per-family lock under `MEDIA_ROOT/.graphiti-workers`, so only one worker
+on the same host with the same media directory can own a family at a time.
+Keep that directory shared when running multiple web processes on one host.
+Automatic threads finish their current operation, close their Graphiti clients
+and database connections, and release the locks when the web server shuts down.
 
 The worker embeds each post episode's author and detailed description with the shared
 Graphiti embedder and stores it as `Episodic.content_embedding`. On each pass, it also
 fills missing embeddings on existing post episodes in batches of 100, without
-regenerating descriptions or extracting facts again. Restart the worker for each
-family after upgrading to make existing posts available to vector search.
+regenerating descriptions or extracting facts again. Restart the web server after
+upgrading to make existing posts available to vector search.
 
 Before posts, the worker syncs confirmed family members and their relationships.
 Creation, joining, and name edits leave a pending tree version; failures retry on
@@ -419,3 +431,16 @@ AI generated the project's code. Because this applies to nearly the entire codeb
 
 See the [AI Collaboration Report](https://github.com/DaehyeopKim/SWPP_team12/wiki/AI-Collaboration-Report) for more details.
 
+
+
+## Telemetry and SSH dashboard
+
+The API and workers emit content-free JSON logs with shared operation/request IDs. Run `python backend/manage.py migrate`, restart the processes, then run `python backend/manage.py run_telemetry_dashboard --port 8765 --nginx-log "$PWD/deploy/nginx/run/access.log"`. From your laptop, forward `127.0.0.1:13000` to the server's `127.0.0.1:8765` with SSH and open `http://127.0.0.1:13000`. The dashboard has live cards, API latency, worker state, filters and expandable logs; no extra observability stack or CDN is required.
+
+See [telemetry operations](docs/telemetry-operations.md) for exact server/laptop commands, paths and limits, Firebase setup, test builds, service management, and troubleshooting. Requirements are in [telemetry.md](docs/telemetry.md), with a [local command-only cheatsheet](../CHEETSHEET.md).
+
+## SQLite and media standby copies
+
+Run `TELEMETRY_ENVIRONMENT=production TELEMETRY_SERVICE=replication python -u backend/manage.py run_replication_worker --direct` in its own terminal on the active server to copy SQLite and media to `swpp-b` immediately and every 60 seconds (Ctrl+C to stop). The worker verifies complete backups before publishing `.local/redundancy/latest` on B and keeps three generations. Check the latest result with `python backend/manage.py run_replication_worker --status`. Commands are in the local [CHEETSHEET.md](../CHEETSHEET.md) at `/home/swpp26-13/talkdock/CHEETSHEET.md`. Restore the backup before activating B; the worker leaves B's live database and media in place.
+
+The dashboard's **Standby replication** panel shows the last acknowledged success in KST, its age, backup size/file count, and the latest attempt's duration. It refreshes every five seconds independently of log filters, distinguishing healthy, failed, delayed (no success for two intervals), and stopped workers. It reads the local worker's `.local/redundancy/worker/status.json` and process lock; it does not initiate an SSH probe. After updating dashboard code, stop `run_telemetry_dashboard` with Ctrl+C, run the same command again, and refresh the browser.

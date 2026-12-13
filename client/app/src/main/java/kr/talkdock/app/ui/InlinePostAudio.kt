@@ -7,8 +7,10 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import androidx.core.view.doOnLayout
+import kr.talkdock.app.data.Telemetry
 import kr.talkdock.app.data.ApiClient
 import kr.talkdock.app.data.ApiException
+import kr.talkdock.app.data.ApiFailureMessages
 import kr.talkdock.app.device.Speaker
 import org.json.JSONObject
 import java.io.File
@@ -33,6 +35,8 @@ class InlinePostAudio(
     private val askShown: ((View) -> Unit)? = null,
     /** Elderly mode: a closing line spoken after the post, never shown as text. */
     private val speechClosing: String? = null,
+    /** Reading ended for the listener: heard to the end, stopped, or failed (not the brief stop between summary and speech). */
+    private val finished: () -> Unit = {},
 ) : LinearLayout(activity) {
     val toggle = ui.row().apply {
         gravity = Gravity.CENTER
@@ -74,7 +78,7 @@ class InlinePostAudio(
 
     fun togglePlayback() {
         if (needsLogin) login()
-        else if (active) stop()
+        else if (active) { stop(); finished() }
         else if (summaryLoading) {
             activate(this)
             speaker.stop()
@@ -110,7 +114,7 @@ class InlinePostAudio(
         if (captionFallback && summaryText == null)
             ui.label(this, "요약 대신 가족이 쓴 글을 읽어 드려요.", 18f, color = ui.muted).tag = "post-audio-caption-fallback"
         if (active) {
-            ui.button(this, if (summaryLoading || speechLoading) "취소" else "■ 듣기 중지", false, height()) { stop() }.apply {
+            ui.button(this, if (summaryLoading || speechLoading) "취소" else "■ 듣기 중지", false, height()) { stop(); finished() }.apply {
                 tag = "post-audio-stop"
                 contentDescription = if (summaryLoading || speechLoading) "음성 준비 취소" else "듣기 중지"
             }
@@ -213,11 +217,12 @@ class InlinePostAudio(
                         val processing = data.optString("status") == "processing"
                         status = if (processing) "" else "설명을 준비하지 못했어요. 다시 시도해 주세요."
                         summaryRetry = !processing
-                        if (!readCaptionInstead()) render()
+                        if (!readCaptionInstead()) { render(); finished() }
                     }
                 }, { error ->
-                    fail(error, summary = true)
-                    if (!needsLogin) readCaptionInstead()
+                    // Reading the caption instead continues the listening; only then is nothing finished yet.
+                    fail(error, summary = true, notify = false)
+                    if (needsLogin || !readCaptionInstead()) finished()
                 })
             }
         }
@@ -239,6 +244,7 @@ class InlinePostAudio(
     }
 
     private fun startSpeech(text: String) {
+        val operation = Telemetry.start("read_aloud")
         val pendingSummaryRetry = summaryRetry
         val request = begin("", generatingSpeech = true)
         // Listening to the original caption must keep summary recovery available.
@@ -246,7 +252,7 @@ class InlinePostAudio(
         revealLoadingIndicator()
         task = executor.submit {
             val result = runCatching {
-                val bytes = client.speech(kr.talkdock.app.data.ReplyPrompt.spoken(text, speechClosing))
+                val bytes = client.tracked(operation).speech(kr.talkdock.app.data.ReplyPrompt.spoken(text, speechClosing))
                 val file = File.createTempFile("post-listen-", ".mp3", activity.cacheDir)
                 try { file.writeBytes(bytes); file } catch (error: Exception) { file.delete(); throw error }
             }
@@ -257,8 +263,9 @@ class InlinePostAudio(
                 result.fold({ file ->
                     status = ""
                     render()
+                    speaker.nextOperation = operation
                     speaker.play(file, completed = {
-                        if (current(request)) { active = false; status = ""; render() }
+                        if (current(request)) { active = false; status = ""; render(); finished() }
                     }, failed = { message ->
                         if (current(request)) fail(Exception(message), speech = text)
                     })
@@ -267,17 +274,20 @@ class InlinePostAudio(
         }
     }
 
-    private fun fail(error: Throwable, summary: Boolean = false, speech: String? = null) {
+    private fun fail(error: Throwable, summary: Boolean = false, speech: String? = null, notify: Boolean = true) {
         active = false
         summaryLoading = false
         speechLoading = false
         needsLogin = error is ApiException && error.status == 401
+        val task = if (summary) ApiFailureMessages.Task.SUMMARY else ApiFailureMessages.Task.SPEECH
         status = if (needsLogin) "로그인이 만료되었어요. 다시 로그인해 주세요."
-            else (error as? ApiException)?.message ?: if (summary) "설명을 불러오지 못했어요. 다시 시도해 주세요."
+            else ApiFailureMessages.failure(task, error)?.text ?: (error as? ApiException)?.message
+            ?: if (summary) "설명을 불러오지 못했어요. 다시 시도해 주세요."
             else "소리를 재생하지 못했어요. 다시 시도해 주세요."
         summaryRetry = if (needsLogin) null else if (summary) true else summaryRetry
         speechRetry = if (!needsLogin) speech else null
         render()
+        if (notify) finished()
     }
 
     override fun onDetachedFromWindow() {

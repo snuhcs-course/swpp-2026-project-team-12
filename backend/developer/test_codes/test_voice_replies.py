@@ -160,6 +160,25 @@ class VoiceReplyAPITests(TestCase):
         self.assertEqual(detail["comments"][0]["source"], "voice")
         print("STT, AI review, and idempotent voice reply test pass", flush=True)
 
+    def test_edited_voice_reply_preserves_emoji_and_the_first_successful_send(self):
+        draft = VoiceDraft.objects.create(
+            post=self.post, author=self.grandma, recognized="단풍 예쁘다", converted="단풍이 예쁘구나."
+        )
+        path = f"/api/replies/{draft.pk}/send/"
+        for invalid in (" ", None, "가" * 2001):
+            self.assertEqual(self.json_post(path, {"text": invalid}).status_code, 400)
+        self.assertFalse(Comment.objects.exists())
+
+        edited = "  단풍 예쁘다 🍁\n사진 고마워!  "
+        first = self.json_post(path, {"text": edited})
+        retry = self.json_post(path, {"text": "다른 문장"})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json(), retry.json())
+        comment = Comment.objects.get(draft=draft)
+        self.assertEqual((comment.text, comment.source), (edited, "voice"))
+        draft.refresh_from_db()
+        self.assertEqual(draft.converted, "단풍이 예쁘구나.")
+
     def test_sample_replies_use_text_for_game_and_live_stt_for_paper(self):
         if not settings.ELEVENLABS_API_KEY or not settings.OPENAI_API_KEY:
             self.skipTest("Set ELEVENLABS_API_KEY and OPENAI_API_KEY for live voice replies")

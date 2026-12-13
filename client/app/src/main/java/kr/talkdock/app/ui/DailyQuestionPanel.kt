@@ -9,7 +9,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
+import kr.talkdock.app.data.Telemetry
 import kr.talkdock.app.data.ApiClient
+import kr.talkdock.app.data.ApiException
+import kr.talkdock.app.data.ApiFailureMessages
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -35,6 +38,7 @@ class DailyQuestionPanel(
     private var source = restored?.getString("source") ?: "text"
     private var draftText = restored?.getString("draftText").orEmpty()
     private var commentDraft = restored?.getString("commentDraft").orEmpty()
+    private var answerSaved = false
     private var input: EditText? = null
     private var composer: CommentComposer? = null
     private var error: TextView? = null
@@ -87,7 +91,8 @@ class DailyQuestionPanel(
         (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
     }
 
-    private fun <T> request(work: () -> T, done: (T) -> Unit, failed: ((String) -> Unit)? = null) {
+    private fun <T> request(work: () -> T, done: (T) -> Unit, task: ApiFailureMessages.Task = ApiFailureMessages.Task.DAILY_QUESTION,
+                            failed: ((String) -> Unit)? = null) {
         if (working) return
         working = true
         val current = ++generation
@@ -97,7 +102,8 @@ class DailyQuestionPanel(
                 if (!isAttachedToWindow || current != generation) return@post
                 working = false
                 result.fold(done) { problem ->
-                    val message = problem.message ?: "질문을 불러오지 못했어요. 다시 시도해 주세요."
+                    val message = ApiFailureMessages.failure(task, problem)?.text ?: (problem as? ApiException)?.message
+                        ?: (task.title + "\n" + task.next)
                     if (failed != null) failed(message) else {
                         resetViews(); ui.note(this, message, large)
                         ui.ghost(this, "다시 불러오기") { load(question?.optInt("id")) }
@@ -107,9 +113,13 @@ class DailyQuestionPanel(
         }
     }
 
+    private var answerOperation = Telemetry.start("daily_question")
+    private var answerCompleted = false
+
     private fun load(id: Int? = null) {
+        answerSaved = false
         resetViews(); ui.label(this, "질문을 불러오고 있어요.", bodySize, color = ui.muted)
-        request({ api.request(if (id == null) "daily-questions/today/" else "daily-questions/$id/") }, { data ->
+        request({ api.tracked(answerOperation).request(if (id == null) "daily-questions/today/" else "daily-questions/$id/") }, { data ->
             question = data
             val mine = objects(data, "answers").firstOrNull { it.optInt("author_id") == userId }
             val restoreDraft = !restoredApplied && restored?.getInt("questionId", 0) == data.getInt("id")
@@ -122,6 +132,7 @@ class DailyQuestionPanel(
             }
             restoredApplied = true
             onSeen(data); render()
+            post { answerOperation.stage("question_shown") }
         })
     }
 
@@ -245,10 +256,18 @@ class DailyQuestionPanel(
             ui.gap(card, 6); renderChoices(card, data)
         }
         if (editing) { ui.gap(card, 12); renderEditor(card, data) } else {
+            if (answerSaved) {
+                ui.gap(card, 10)
+                ui.note(card, "답변을 남겼어요", large).apply {
+                    setTypeface(ui.font, android.graphics.Typeface.BOLD)
+                    accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+                }
+                ui.gap(card, 10)
+            }
             val ownRow = ui.row()
             ownRow.addView(ui.text("내 답변" + mine?.let { choiceLabel(it) }.orEmpty().takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
                 if (large) 19f else 14f, true, ui.skyDeep), LayoutParams(0, -2, 1f))
-            textAction(ownRow, "내 답변 수정") { capture(); editing = true; render() }.text = "수정"
+            textAction(ownRow, "내 답변 수정") { capture(); answerSaved = false; editing = true; render() }.text = "수정"
             card.addView(ownRow)
             if (data.getString("kind") in listOf("text", "tier")) mine?.let { renderAnswer(card, it) }
             else mine?.optString("text")?.takeIf { it.isNotBlank() }?.let { ui.label(card, it, bodySize) }
@@ -277,15 +296,13 @@ class DailyQuestionPanel(
         ui.gap(this, 8); ui.line(this); ui.gap(this, 12)
         val comments = objects(data, "comments")
         ui.label(this, "댓글 ${comments.size}", if (large) 24f else 18f, true); ui.gap(this, 8)
-        comments.forEach { comment ->
-            val bubble = ui.card(this, ui.blush, padding = 12, stroke = false).apply { background = ui.shape(ui.blush, 12) }
-            ui.label(bubble, authorLabel(comment), if (large) 20f else 14f, true)
-            ui.gap(bubble, 4); ui.label(bubble, comment.getString("text"), bodySize); ui.gap(this, 8)
-        }
+        comments.forEach { comment -> ui.commentBubble(this, authorLabel(comment), comment.getString("text"), bodySize,
+            if (large) 20f else 16f) }
         val field = CommentComposer(context, ui, large, title = "", hintText = "댓글 남기기", compact = true,
             compactFieldHeight = if (large) 80 else 56,
             onVoice = { capture(); onVoice(data.getInt("post_id"), "comment") }) { text ->
             if (!working) {
+                if (answerCompleted) { answerOperation = Telemetry.start("daily_question"); answerCompleted = false }
                 capture()
                 if (text.length > 2000) composer?.showError("댓글은 2,000자까지 남길 수 있어요.") else {
                     composer?.setSending(true)
@@ -299,8 +316,15 @@ class DailyQuestionPanel(
                             }
                         }
                     }, { updated ->
-                        question = updated; commentDraft = ""; onSeen(updated); hideKeyboard(); render()
-                    }, { message -> composer?.showError(message) })
+                        question = updated; commentDraft = ""
+                        onSeen(updated); hideKeyboard(); render()
+                        composer?.let { field ->
+                            field.showSaved()
+                            field.post {
+                                field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height), false)
+                            }
+                        }
+                    }, ApiFailureMessages.Task.DAILY_COMMENT, { message -> composer?.showError(message) })
                 }
             }
         }
@@ -350,21 +374,30 @@ class DailyQuestionPanel(
         }
         val send = ui.button(parent, if (objects(data, "answers").any { it.optInt("author_id") == userId }) "답변 수정하기" else "답변 남기기", height = if (large) 64 else 48) {
             if (!working) {
+                if (answerCompleted) { answerOperation = Telemetry.start("daily_question"); answerCompleted = false }
                 capture()
                 if (choice == "기타" && otherText.isBlank()) {
                     otherInput?.error = "기타 내용을 입력해 주세요."; otherInput?.requestFocus(); return@button
                 }
                 val payload = JSONObject().put("choice", choice).put("other_text", if (choice == "기타") otherText else "")
                     .put("text", draftText).put("tiers", tiers).put("source", source)
-                request({ api.request("daily-questions/${data.getInt("id")}/answer/", "PUT", payload) }, { updated ->
-                    question = updated; editing = false
+                request({ api.tracked(answerOperation).request("daily-questions/${data.getInt("id")}/answer/", "PUT", payload) }, { updated ->
+                    answerOperation.stage("server_saved")
+                    question = updated; editing = false; answerSaved = true
                     otherText = objects(updated, "answers").firstOrNull { it.optInt("author_id") == userId }?.optString("other_text").orEmpty()
                     onSeen(updated); hideKeyboard(); render()
-                }, { message -> error?.text = message; error?.visibility = VISIBLE })
+                    val completedOperation = answerOperation
+                    post { completedOperation.stage("answer_shown") }
+                    answerCompleted = true
+                }, ApiFailureMessages.Task.DAILY_ANSWER, { message -> error?.text = message; error?.visibility = VISIBLE })
             }
         }
         send.contentDescription = "오늘의 질문 답변 저장"
-        error = ui.label(parent, "", if (large) 20f else 16f, color = ui.coralDeep).apply { visibility = GONE; accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
+        error = ui.label(parent, "", if (large) 20f else 16f, color = ui.coralDeep).apply {
+            visibility = GONE; accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+            // The message (what failed, cause, next step) sits under the send button, not touching it.
+            layoutParams = (layoutParams as LayoutParams).apply { topMargin = ui.dp(12) }
+        }
         ui.gap(parent, 8); ui.label(parent, "답변은 우리 가족에게 보여요. 나중에 수정할 수 있어요.", if (large) 18f else 12f, color = ui.muted)
     }
 
@@ -382,7 +415,7 @@ class DailyQuestionPanel(
             result.optString("next_before").takeIf { it.isNotBlank() && it != "null" }?.let { next ->
                 ui.ghost(this, "이전 질문 더 보기") { history(next) }
             }
-        })
+        }, ApiFailureMessages.Task.DAILY_HISTORY)
     }
 
     override fun onDetachedFromWindow() {

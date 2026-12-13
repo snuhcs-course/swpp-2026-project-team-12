@@ -7,8 +7,10 @@ import android.text.InputFilter
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
+import kr.talkdock.app.data.Telemetry
 import kr.talkdock.app.data.ApiClient
 import kr.talkdock.app.data.ApiException
+import kr.talkdock.app.data.ApiFailureMessages
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
@@ -31,7 +33,10 @@ class PostQuestionPanel(
     private val pastList = ui.column().apply { visibility = GONE; tag = "question-history-list" }
     private var generation = 0
     private var pending = false
+    private var telemetryOperation: Telemetry.Operation? = null
+    private var telemetryQuestion: String? = null
     private var task: Future<*>? = null
+    private var waiting: View? = null
     private val body = ui.column().apply { visibility = GONE }
     private val dialogue = ui.column()
     val composer = CommentComposer(activity, ui, large,
@@ -105,8 +110,14 @@ class PostQuestionPanel(
 
     private fun ask(question: String) {
         if (pending || question.isBlank()) return
+        if (telemetryOperation == null || telemetryQuestion != question) {
+            telemetryOperation = Telemetry.start("post_qa")
+            telemetryQuestion = question
+        }
+        val operation = telemetryOperation!!
         pending = true
         composer.setSending(true)
+        showWaiting()
         val request = ++generation
         // The API accepts at most ten prior messages, each at most 1,000 characters.
         val prior = JSONArray()
@@ -117,14 +128,17 @@ class PostQuestionPanel(
         val input = JSONObject().put("question", question).put("prior_dialogue", prior)
         task = executor.submit {
             val result = runCatching {
-                client.request("posts/$postId/questions/", "POST", input).getString("text").also {
+                client.tracked(operation).request("posts/$postId/questions/", "POST", input).getString("text").also {
                     check(it.isNotBlank()) { "Empty answer" }
                 }
             }
             activity.runOnUiThread {
                 if (request != generation || !isAttachedToWindow || activity.isDestroyed) return@runOnUiThread
-                task = null; pending = false
+                task = null; pending = false; hideWaiting()
                 result.fold({ answer ->
+                    operation.stage("answer_received")
+                    post { operation.stage("screen_shown") }
+                    telemetryOperation = null
                     turns.add(question to answer)
                     remember?.invoke(question, answer)
                     if (turns.size > 1) ui.gap(dialogue, 16)
@@ -137,9 +151,10 @@ class PostQuestionPanel(
                             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                         }
                     } else {
-                        ui.label(dialogue, "나의 질문", if (large) 20f else 16f, true)
-                        ui.note(dialogue, question, large)
+                        ui.label(dialogue, "나의 질문", if (large) 20f else 16f, true); ui.gap(dialogue, 8)
+                        ui.note(dialogue, question, large); ui.gap(dialogue, 16)
                         ui.label(dialogue, "AI 답변", if (large) 20f else 16f, true, ui.skyDeep).also {
+                            ui.gap(dialogue, 8)
                             ui.note(dialogue, answer, large).accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                         }
                     }
@@ -154,9 +169,11 @@ class PostQuestionPanel(
                         }
                     }
                 }, { error ->
+                    operation.stage("answer_received", "error")
                     val message = if (error is ApiException && error.status == 401)
                         "로그인이 만료되었어요. 질문은 유지돼요. 다시 로그인해 주세요."
-                    else (error as? ApiException)?.message ?: "답변을 불러오지 못했어요. 질문은 유지돼요. 다시 시도해 주세요."
+                    else ApiFailureMessages.failure(ApiFailureMessages.Task.POST_QUESTION, error)?.text
+                        ?: (error as? ApiException)?.message ?: ApiFailureMessages.Task.POST_QUESTION.let { it.title + "\n" + it.next }
                     composer.showError(message)
                 })
             }
@@ -164,9 +181,22 @@ class PostQuestionPanel(
     }
 
     override fun onDetachedFromWindow() {
+        if (pending) telemetryOperation?.stage("screen_shown", "cancelled")
         generation++; task?.cancel(true); task = null
-        pending = false
+        pending = false; hideWaiting()
         composer.setSending(false)
         super.onDetachedFromWindow()
+    }
+
+    /** The answer can take several seconds, so the wait is shown where the answer will appear. */
+    private fun showWaiting() {
+        hideWaiting()
+        waiting = ui.waiting(dialogue, "토닥이가 답변을 찾고 있어요.", large).also { row ->
+            row.post { if (row.isAttachedToWindow) row.requestRectangleOnScreen(Rect(0, 0, row.width, row.height), true) }
+        }
+    }
+
+    private fun hideWaiting() {
+        waiting?.let { dialogue.removeView(it) }; waiting = null
     }
 }

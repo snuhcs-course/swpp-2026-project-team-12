@@ -20,6 +20,8 @@ class FeedPostCard(
     var commentsLoading = false
     private val commentLabel = ui.text("", if (elder) 21f else 16f)
     private var commentAction: View? = null
+    /** Standard mode shows the comment count inside the comment icon's speech bubble. */
+    private var commentIcon: IconView? = null
     /** The card's 댓글 달기 button, for the elderly reply tutorial. */
     val replyAction: View? get() = commentAction
     /** The card's 소식 듣기 button, for the elderly tutorial. */
@@ -31,6 +33,8 @@ class FeedPostCard(
         private set
     val replyOpen get() = reply?.parent != null
     val replyInUse get() = replyOpen && reply?.inUse == true
+
+    private val commentSaved = CommentSavedNotice(ui, true)
 
     init {
         isClickable = true; isFocusable = true; contentDescription = "소식과 댓글 자세히 보기"
@@ -51,8 +55,9 @@ class FeedPostCard(
                 if (elder) background = ui.shape(if (symbol == "listen") ui.sky else ui.coral, 20)
                 setOnClickListener { callback() }
             }
-            box.addView(IconView(context, symbol, if (symbol == "listen") ui.skyDeep else ui.coralDeep),
-                LayoutParams(ui.dp(if (elder) 34 else 26), ui.dp(if (elder) 34 else 26)))
+            val icon = IconView(context, symbol, if (symbol == "listen") ui.skyDeep else ui.coralDeep)
+            if (!elder && symbol == "comment") { commentIcon = icon; icon.badge = countBadge(post.optInt("comment_count")) }
+            box.addView(icon, LayoutParams(ui.dp(if (elder) 34 else 26), ui.dp(if (elder) 34 else 26)))
             if (elder && symbol == "comment") {
                 commentLabel.text = label; commentLabel.gravity = Gravity.CENTER
                 box.addView(commentLabel)
@@ -88,12 +93,18 @@ class FeedPostCard(
         addView(audio, LayoutParams(-1, -2))
         if (elder) {
             addView(replySlot, LayoutParams(-1, -2))
+            addView(commentSaved, LayoutParams(-1, -2).apply { topMargin = ui.dp(10) })
             addView(comments, LayoutParams(-1, -2).apply { topMargin = ui.dp(14) })
             ui.label(comments, "가족의 댓글을 불러올게요.", 18f, color = ui.muted)
         }
     }
 
+    fun showCommentSaved() {
+        if (elder) commentSaved.show()
+    }
+
     fun showReply(panel: ElderReplyPanel) {
+        commentSaved.dismiss()
         reply = panel
         if (panel.parent !== replySlot) { (panel.parent as? LinearLayout)?.removeView(panel); replySlot.addView(panel, LayoutParams(-1, -2)) }
         commentAction?.isSelected = true
@@ -106,15 +117,23 @@ class FeedPostCard(
 
     fun showComments(items: List<JSONObject>) {
         commentsLoaded = true; commentsLoading = false; comments.removeAllViews()
-        ui.label(comments, "가족의 댓글 ${items.size}", 20f, true)
+        ui.label(comments, "댓글 ${items.size}", 22f, true)
+        ui.gap(comments, 12)
         if (items.isEmpty()) ui.label(comments, "첫 댓글을 남겨 주세요.", 19f, color = ui.muted)
         items.forEach { item ->
-            ui.gap(comments, 12)
-            ui.label(comments, item.optString("author_name") + " · " + item.optString("relationship"), 17f, true, ui.coralDeep)
-            ui.label(comments, item.optString("text"), 21f).setLineSpacing(ui.dp(3).toFloat(), 1.2f)
+            ui.commentBubble(comments, item.optString("author_name") + " · " + item.optString("relationship"),
+                item.optString("text"), 21f, if (elder) 20f else 16f)
         }
         commentLabel.text = if (elder) "댓글 달기" else "댓글 ${items.size}"
         commentAction?.contentDescription = commentLabel.text
+        commentIcon?.badge = countBadge(items.size)
+    }
+
+    /** Nothing for no comments, so an empty bubble still reads as "write a comment". */
+    private fun countBadge(count: Int) = when {
+        count <= 0 -> null
+        count > 99 -> "99+"
+        else -> count.toString()
     }
 
     fun commentsFailed(retry: () -> Unit) {

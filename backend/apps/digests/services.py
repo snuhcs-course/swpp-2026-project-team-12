@@ -23,6 +23,29 @@ def render_text(digest, posts):
     )
 
 
+def render_speech(digest, posts):
+    """The digest as read aloud: each paragraph opens with whose news it is, in plain words.
+
+    TTS models of the v3/v4 family treat bracketed text as a delivery direction and do not
+    read it, so the "[관계 - 이름]" tag of render_text would be silently dropped.
+    """
+    authors = {post["author_id"]: post for post in posts}
+    paragraphs = []
+    for summary in digest.summaries:
+        author = authors.get(summary["author_id"])
+        if author is None:
+            continue
+        relationship, name = author["relationship"], author["author_name"]
+        if relationship == "나":
+            opener = "내 소식이에요."
+        elif relationship in ("", "가족", name):
+            opener = f"{name}의 소식이에요."
+        else:
+            opener = f"{relationship} {name}의 소식이에요."
+        paragraphs.append(f"{opener} {summary['text']}")
+    return "\n\n".join(paragraphs)
+
+
 def generate_digest(room, date, retry=False):
     """Generate one cached digest for a room and day after its cutoff."""
     end = cutoff(room, date)

@@ -10,6 +10,7 @@ from django.test import SimpleTestCase
 
 from integrations.ai import post_flow
 from integrations.ai_workers import graphiti_client, searching_graphiti, searching_workers
+from integrations.ai_workers.construction_manager import CONSTRUCTION_MANAGER
 
 
 class SearchWorkerTests(SimpleTestCase):
@@ -17,10 +18,12 @@ class SearchWorkerTests(SimpleTestCase):
         for protocol in ("wsgi", "asgi"):
             with self.subTest(protocol=protocol), \
                  patch(f"django.core.{protocol}.get_{protocol}_application") as application, \
-                 patch.object(searching_workers.SEARCH_POOL, "start") as start:
+                 patch.object(searching_workers.SEARCH_POOL, "start") as start, \
+                 patch.object(CONSTRUCTION_MANAGER, "start") as construction:
                 module = runpy.run_module(f"configs.{protocol}")
                 application.assert_called_once_with()
                 start.assert_called_once_with()
+                construction.assert_called_once_with()
                 self.assertIs(module["application"], application.return_value)
 
     def test_start_creates_all_clients_before_any_request_and_is_idempotent(self):
@@ -44,7 +47,7 @@ class SearchWorkerTests(SimpleTestCase):
             self.assertIs(asyncio.get_running_loop(), graph.loop)
             self.assertEqual(get_ident(), graph.thread)
             calls.append((family_id, queries, max_queries))
-            return queries
+            return [{"query": query, "memories": []} for query in queries]
 
         async def close(graph):
             self.assertIs(asyncio.get_running_loop(), graph.loop)
@@ -59,12 +62,12 @@ class SearchWorkerTests(SimpleTestCase):
              patch.object(graphiti_client, "close_graphiti", new=AsyncMock(side_effect=close)) as cleanup:
             with searching_workers.SearchPool(1) as pool:
                 self.assertEqual(pool.submit("memories", 1, ["first"]).result(timeout=3),
-                                 {"results": ["first"]})
+                                 {"results": [{"query": "first", "memories": []}]})
                 self.assertEqual(pool.submit("memories", 2, ["second"]).result(timeout=3),
-                                 {"results": ["second"]})
-                self.assertEqual(pool.submit("post_qa", 3, "qa").result(timeout=3), ["qa"])
+                                 {"results": [{"query": "second", "memories": []}]})
+                self.assertEqual(pool.submit("post_qa", 3, "qa").result(timeout=3), [{"query": "qa", "memories": []}])
                 self.assertEqual(pool.submit("memories", 1, ["last"]).result(timeout=3),
-                                 {"results": ["last"]})
+                                 {"results": [{"query": "last", "memories": []}]})
                 factory.assert_called_once()
                 cleanup.assert_not_awaited()
             graph = cleanup.await_args.args[0]

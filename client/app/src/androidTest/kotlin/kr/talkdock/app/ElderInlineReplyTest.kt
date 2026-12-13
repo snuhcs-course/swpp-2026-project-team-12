@@ -52,7 +52,7 @@ class ElderInlineReplyTest {
             r.path.endsWith("/replies/transcribe/") -> jsonReply(JSONObject().put("recognized", "단풍 예쁘다"))
             r.path.endsWith("/replies/prepare/") -> jsonReply(JSONObject().put("id", 55).put("recognized", "단풍 예쁘다")
                 .put("converted", "지우야, 단풍이 참 예쁘구나!"))
-            r.path == "/api/replies/55/send/" -> { sentComments.add("지우야, 단풍이 참 예쁘구나!"); jsonReply(JSONObject().put("id", 10)) }
+            r.path == "/api/replies/55/send/" -> { sentComments.add(JSONObject(r.body).getString("text")); jsonReply(JSONObject().put("id", 10)) }
             r.path == "/api/speech/" -> audio()
             else -> jsonReply(JSONObject())
         } }
@@ -100,12 +100,22 @@ class ElderInlineReplyTest {
             Thread.sleep(900)
             ui.tapIn(1, "다 말했어요")
             ui.await(10000) { ui.has("이렇게 보낼게요") && ui.has("지우야, 단풍이 참 예쁘구나!") }
-            ui.screenshot("elder-12-voice-reply-review.png")
+            val edited = "지우야, 단풍 사진 고마워! 🍁"
+            ui.test.runOnMainSync {
+                descendants(ui.panel()!!).filterIsInstance<android.widget.EditText>()
+                    .single { it.contentDescription == "가족에게 전할 댓글 수정" }.setText(edited)
+            }
+            ui.screenshot("feedback-1-voice-comment-elder.png")
             assertFalse(api.paths().any { it.endsWith("/send/") })
             ui.test.runOnMainSync { assertTrue(ui.stillOnFeed()) }
             ui.click("가족에게 보내기")
             ui.await { api.requests.count { it.method == "POST" && it.path == "/api/replies/55/send/" } == 1 }
-            ui.await { ui.panel() == null && ui.has("지우야, 단풍이 참 예쁘구나!") }
+            ui.await { ui.panel() == null && ui.has(edited) && descendants(ui.card(1))
+                .filterIsInstance<android.widget.TextView>().any { it.isShown && it.text == "댓글을 남겼어요" } }
+            assertEquals(listOf(edited), sentComments.toList())
+            ui.await(4_500) { descendants(ui.card(1)).filterIsInstance<android.widget.TextView>().none {
+                it.isShown && it.text == "댓글을 남겼어요"
+            } }
             ui.test.runOnMainSync {
                 assertTrue(ui.stillOnFeed())
                 assertTrue(kotlin.math.abs(ui.all().filterIsInstance<ScrollView>().first().scrollY - position) < ui.activity.resources.displayMetrics.heightPixels)
@@ -137,6 +147,24 @@ class ElderInlineReplyTest {
             ui.await { ui.all().none { it is kr.talkdock.app.ui.PostQuestionPanel } }
             // The elderly screen has no floating assistant; asking happens from the card only.
             ui.test.runOnMainSync { assertTrue(ui.all().none { it is kr.talkdock.app.ui.FloatingAssistantView }) }
+        }
+    }
+
+    @Test fun guidePointsAtReplyOnlyAfterThePostHasBeenRead() = server().use { api ->
+        UiHarness(api, room(1, "우리 가족"), large = true, tutorialSeen = false).use { ui ->
+            fun cue(view: View?) = view?.let { androidx.core.view.ViewCompat.getStateDescription(it)?.toString() }
+            fun guided() = ui.all().filterIsInstance<FeedPostCard>().single { cue(it.listenAction) == "안내: 소식 듣기" }
+            ui.await { ui.all().filterIsInstance<FeedPostCard>().any { cue(it.listenAction) == "안내: 소식 듣기" } }
+            var id = 0
+            ui.test.runOnMainSync { val card = guided(); id = card.post.getInt("id"); card.listenAction!!.performClick() }
+            // While the summary is prepared and read aloud, nothing points at the next step yet.
+            ui.test.runOnMainSync {
+                assertTrue(ui.card(id).audio.isPlaying)
+                assertNotEquals("안내: 댓글 달기", cue(ui.card(id).replyAction))
+            }
+            ui.await { ui.has("지우가 공원에서 단풍을 봤대요.") }
+            ui.await { cue(ui.card(id).replyAction) == "안내: 댓글 달기" }
+            ui.test.runOnMainSync { assertFalse(ui.card(id).audio.isPlaying) }
         }
     }
 

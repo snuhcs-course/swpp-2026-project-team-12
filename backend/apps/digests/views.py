@@ -6,7 +6,7 @@ from apps.api import APIError, api, body
 from apps.families.services import room_for
 from apps.posts.services import serialize
 
-from .services import generate_digest, render_text
+from .services import generate_digest, render_speech, render_text
 
 
 @api("GET", "POST")
@@ -25,6 +25,7 @@ def daily(request):
         "date": chosen.isoformat(),
         "status": digest.status if digest else "pending",
         "text": render_text(digest, posts) if digest else "",
+        "speech_text": render_speech(digest, posts) if digest else "",
         "digest_time": room.digest_time.strftime("%H:%M"),
         "posts": posts,
     }

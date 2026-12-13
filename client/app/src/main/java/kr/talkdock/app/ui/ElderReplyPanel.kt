@@ -1,10 +1,13 @@
 package kr.talkdock.app.ui
 
 import android.app.Activity
+import android.graphics.Rect
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.view.doOnLayout
+import kr.talkdock.app.data.Telemetry
 import kr.talkdock.app.data.ApiClient
 import kr.talkdock.app.data.ApiException
 import kr.talkdock.app.device.Recorder
@@ -29,11 +32,12 @@ class ElderReplyPanel(
     private val close: () -> Unit,
     private val login: () -> Unit,
     private val submitText: (String) -> Unit,
-    private val submitVoice: (JSONObject) -> Unit,
+    private val submitVoice: (JSONObject, String) -> Unit,
 ) : LinearLayout(activity) {
-    private enum class Stage { IDLE, RECORDING, CONVERTING, REVIEW }
+    private enum class Stage { IDLE, RECORDING, CONVERTING, PREPARING, REVIEW }
 
     private var stage = Stage.IDLE
+    private var voiceOperation: Telemetry.Operation? = null
     private var recorder: Recorder? = null
     private var task: Future<*>? = null
     private var generation = 0
@@ -65,6 +69,7 @@ class ElderReplyPanel(
             Stage.IDLE -> idle()
             Stage.RECORDING -> recording()
             Stage.CONVERTING -> waiting("말씀을 글로 바꾸고 있어요.")
+            Stage.PREPARING -> waiting("가족에게 전할 댓글을 정리하고 있어요.")
             Stage.REVIEW -> review()
         }
     }
@@ -108,58 +113,72 @@ class ElderReplyPanel(
         val value = draft ?: return
         status("이렇게 보낼게요", 21f, true)
         ui.gap(this, 8)
-        ui.note(this, value.optString("converted").ifBlank { value.optString("recognized") }, true)
+        val input = ui.voiceCommentInput(this, value.optString("converted").ifBlank { value.optString("recognized") }, true)
         if (message.isNotBlank()) { ui.gap(this, 8); status(message, 19f).setTextColor(ui.coralDeep) }
-        ui.button(this, "가족에게 보내기", true, 76) { sendDraft() }.apply { tag = "elder-reply-send" }
+        ui.button(this, "가족에게 보내기", true, 76) {
+            val text = input.text.toString()
+            if (text.isBlank() || text.length > 2000) input.error = "댓글을 1자 이상 2,000자 이하로 입력해 주세요."
+            else draft?.let { submitVoice(it, text) }
+        }.apply { tag = "elder-reply-send" }
         ui.ghost(this, "다시 말하기", 64) { startRecording() }
+        doOnLayout {
+            if (stage == Stage.REVIEW && isShown) requestRectangleOnScreen(Rect(0, 0, width, height), true)
+        }
     }
 
     fun startRecording() {
-        if (stage == Stage.CONVERTING) return
+        if (stage == Stage.CONVERTING || stage == Stage.PREPARING) return
+        if (voiceOperation == null) voiceOperation = Telemetry.start("voice_reply")
         if (!hasMicrophone()) { requestMicrophone(this); return }
         cancel()
         beforeRecording()
         val request = generation
         val engine = Recorder(activity) { activity.runOnUiThread { if (request == generation && recorder?.active == true) finishRecording() } }
         recorder = engine
-        runCatching { engine.start() }.fold({ stage = Stage.RECORDING; message = "" }, {
+        runCatching { engine.start(voiceOperation) }.fold({ stage = Stage.RECORDING; message = "" }, {
             recorder = null; stage = Stage.IDLE; message = "녹음을 시작하지 못했어요. 마이크 사용을 확인해 주세요."
         })
         render()
     }
 
     fun microphoneDenied() {
+        voiceOperation?.stage("microphone_permission", "error", fields = mapOf("error_code" to "permission_denied"))
+        voiceOperation = null
         stage = Stage.IDLE; message = "말로 답장하려면 마이크 사용을 허용해 주세요."; render()
     }
 
     private fun finishRecording() {
         val audio = runCatching { recorder?.finish() }.getOrNull()
+        val operation = recorder?.operation ?: Telemetry.start("voice_reply")
         recorder = null
+        val tracked = client.tracked(operation)
         if (audio == null) { stage = Stage.IDLE; message = "조금 더 길게 다시 말씀해 주세요."; render(); return }
         stage = Stage.CONVERTING; message = ""; render()
         val request = ++generation
         task = executor.submit {
             val result = runCatching {
                 try {
-                    val recognized = client.transcribe(post.getInt("id"), audio).getString("recognized")
-                    client.request("posts/${post.getInt("id")}/replies/prepare/", "POST",
+                    val recognized = tracked.transcribe(post.getInt("id"), audio).getString("recognized")
+                    operation.stage("stt_completed")
+                    // The second AI step gets its own wait text instead of still saying "converting".
+                    activity.runOnUiThread {
+                        if (request == generation && stage == Stage.CONVERTING) { stage = Stage.PREPARING; render() }
+                    }
+                    tracked.request("posts/${post.getInt("id")}/replies/prepare/", "POST",
                         JSONObject().put("recognized", recognized))
                 } finally { audio.delete() }
             }
             activity.runOnUiThread {
                 if (request != generation || activity.isDestroyed) return@runOnUiThread
                 task = null
-                result.fold({ value -> draft = value; stage = Stage.REVIEW; render() },
+                result.fold({ value ->
+                    value.put("_telemetry_operation_id", operation.id)
+                    draft = value; stage = Stage.REVIEW; render()
+                    post { operation.stage("draft_shown", fields = mapOf("draft_edited" to false)) }
+                },
                     { error -> failed(error, "말씀을 글로 바꾸지 못했어요. 다시 말씀해 주세요.") })
             }
         }
-    }
-
-    /** Sending runs in the shared background queue; its status bar handles progress and retry. */
-    private fun sendDraft() {
-        val value = draft ?: return
-        submitVoice(value)
-        draft = null; stage = Stage.IDLE; message = ""; render()
     }
 
     private fun sendText(text: String) {
@@ -171,7 +190,8 @@ class ElderReplyPanel(
     private fun failed(error: Throwable, fallback: String) {
         if (error is ApiException && error.status == 401) { stage = Stage.IDLE; render(); login(); return }
         stage = Stage.IDLE
-        message = (error as? ApiException)?.message ?: fallback
+        message = kr.talkdock.app.data.ApiFailureMessages.failure(kr.talkdock.app.data.ApiFailureMessages.Task.ELDER_REPLY, error)?.text
+            ?: (error as? ApiException)?.message ?: fallback
         render()
     }
 

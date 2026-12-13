@@ -14,6 +14,7 @@ from pathlib import Path
 from django.conf import settings
 
 from . import voices
+from integrations.telemetry import measured, emit
 
 
 class SpeechUnavailable(Exception):
@@ -28,6 +29,7 @@ _locks = [threading.Lock() for _ in range(32)]
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
 
 
+@measured("stt")
 def transcribe(audio):
     if not settings.ELEVENLABS_API_KEY:
         raise SpeechUnavailable("Speech recognition is not configured.")
@@ -69,23 +71,34 @@ def transcribe(audio):
         raise SpeechUnavailable("Speech recognition failed.") from error
 
 
+@measured("tts")
 def synthesize(text, room_id, voice=None):
     voice_id = voices.voice_id(voice)
     if not voice_id:
         raise SpeechUnavailable("A voice has not been configured.")
+    # The voice settings are part of the key, so clips made before a settings change are redone.
     key = hashlib.sha256(json.dumps([
-        room_id, settings.ELEVENLABS_TTS_MODEL, voice_id, text,
+        room_id, settings.ELEVENLABS_TTS_MODEL, voice_id, text, voice_settings(), settings.ELEVENLABS_TTS_SEED,
     ], ensure_ascii=False).encode()).hexdigest()
     path = Path(settings.MEDIA_ROOT) / "speech" / (key + ".mp3")
     with _locks[int(key[:8], 16) % len(_locks)]:
         if path.exists():
+            emit("tts_cache", cache_hit=True, result="success")
             return path.read_bytes()
+        emit("tts_cache", cache_hit=False, result="success")
         audio = render(text, voice_id)
         try:
             write_atomically(path, audio)
         except OSError as error:
             raise SpeechUnavailable("Speech playback failed.") from error
         return audio
+
+
+def voice_settings():
+    values = {"speed": 0.85}
+    if settings.ELEVENLABS_TTS_STABILITY is not None:
+        values["stability"] = settings.ELEVENLABS_TTS_STABILITY
+    return values
 
 
 def render(text, voice_id):
@@ -99,7 +112,8 @@ def render(text, voice_id):
         data=json.dumps({
             "text": text,
             "model_id": settings.ELEVENLABS_TTS_MODEL,
-            "voice_settings": {"speed": 0.85},
+            "voice_settings": voice_settings(),
+            "seed": settings.ELEVENLABS_TTS_SEED,
         }).encode(),
         headers={
             "xi-api-key": settings.ELEVENLABS_API_KEY,

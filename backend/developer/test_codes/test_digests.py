@@ -269,6 +269,11 @@ class DigestAPITests(TestCase):
             owner = self.client.get(f"/api/digests/?date={DAY}", **self.auth(self.owner_token)).json()
         self.assertEqual(grandma["text"], "[손녀 - 정아] 독개굴을 잡고, 국수를 먹은 뒤 산책했어요.\n\n[나 - 경자] 화분을 돌봤어요.")
         self.assertEqual(owner["text"], "[나 - 정아] 독개굴을 잡고, 국수를 먹은 뒤 산책했어요.\n\n[할머니 - 경자] 화분을 돌봤어요.")
+        # The spoken version names each author in words; TTS models skip bracketed tags.
+        self.assertEqual(grandma["speech_text"], "손녀 정아의 소식이에요. 독개굴을 잡고, 국수를 먹은 뒤 산책했어요."
+                                                 "\n\n내 소식이에요. 화분을 돌봤어요.")
+        self.assertNotIn("[", owner["speech_text"])
+        self.assertTrue(owner["speech_text"].endswith("할머니 경자의 소식이에요. 화분을 돌봤어요."))
         self.assertEqual(len(grandma["posts"]), 4)
         self.assertEqual(Digest.objects.get(room=self.room, date=DAY).summaries, paragraphs)
         summarize.assert_called_once()
