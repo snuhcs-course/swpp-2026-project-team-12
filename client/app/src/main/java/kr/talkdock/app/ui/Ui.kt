@@ -85,6 +85,20 @@ class Ui(val context: Context) {
             setTextColor(ink)
             background = RippleDrawable(ColorStateList.valueOf(border), shape(paper, 28, stroke = true), null)
         }
+    /**
+     * One comment, drawn the same way everywhere comments appear: a blush bubble with the author
+     * ("이름 · 관계") in coral above the text. [textSize] and [authorSize] are larger on the elderly screen.
+     */
+    fun commentBubble(parent: LinearLayout, author: String, text: String, textSize: Float,
+                      authorSize: Float = 16f): LinearLayout {
+        val bubble = card(parent, blush, stroke = false)
+        label(bubble, author, authorSize, true, coralDeep)
+        gap(bubble, 8)
+        label(bubble, text, textSize).setLineSpacing(dp(3).toFloat(), 1.15f)
+        gap(parent, 12)
+        return bubble
+    }
+
     fun card(parent: LinearLayout, color: Int = paper, padding: Int = 16, stroke: Boolean = true): LinearLayout =
         column(padding).apply {
             background = shape(color, 20, stroke)
@@ -194,16 +208,32 @@ class IconView(context: Context, private val symbol: String, private val color: 
     private val artwork = FigmaIcons.picture(context, symbol, color)
     private val tint = Paint().apply { colorFilter = android.graphics.PorterDuffColorFilter(this@IconView.color, android.graphics.PorterDuff.Mode.SRC_IN) }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = this@IconView.color; style = Paint.Style.STROKE; strokeWidth = 1.8f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = this@IconView.color; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+    /** Short text drawn inside the icon, such as the comment count inside the speech bubble. */
+    var badge: String? = null
+        set(value) { if (field != value) { field = value; invalidate() } }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         artwork?.let { picture ->
             val side = minOf(width, height) * if (buttonInset) .5f else 1f
             val scale = minOf(side / picture.width.coerceAtLeast(1), side / picture.height.coerceAtLeast(1))
+            val left = (width - picture.width * scale) / 2
+            val top = (height - picture.height * scale) / 2
             canvas.save()
-            canvas.translate((width - picture.width * scale) / 2, (height - picture.height * scale) / 2)
+            canvas.translate(left, top)
             canvas.scale(scale, scale)
             val layer = canvas.saveLayer(0f, 0f, picture.width.toFloat(), picture.height.toFloat(), tint)
             canvas.drawPicture(picture); canvas.restoreToCount(layer); canvas.restore()
+            badge?.takeIf { it.isNotEmpty() }?.let { text ->
+                // The bubble's body is centred slightly above the icon's middle, clear of its tail.
+                val drawn = picture.width * scale
+                badgePaint.textSize = drawn * if (text.length <= 2) .4f else .3f
+                val metrics = badgePaint.fontMetrics
+                canvas.drawText(text, left + drawn * .52f,
+                    top + picture.height * scale * .47f - (metrics.ascent + metrics.descent) / 2, badgePaint)
+            }
             return
         }
         val size = Math.min(width, height) * .48f

@@ -76,8 +76,9 @@ def synthesize(text, room_id, voice=None):
     voice_id = voices.voice_id(voice)
     if not voice_id:
         raise SpeechUnavailable("A voice has not been configured.")
+    # The voice settings are part of the key, so clips made before a settings change are redone.
     key = hashlib.sha256(json.dumps([
-        room_id, settings.ELEVENLABS_TTS_MODEL, voice_id, text,
+        room_id, settings.ELEVENLABS_TTS_MODEL, voice_id, text, voice_settings(), settings.ELEVENLABS_TTS_SEED,
     ], ensure_ascii=False).encode()).hexdigest()
     path = Path(settings.MEDIA_ROOT) / "speech" / (key + ".mp3")
     with _locks[int(key[:8], 16) % len(_locks)]:
@@ -93,6 +94,13 @@ def synthesize(text, room_id, voice=None):
         return audio
 
 
+def voice_settings():
+    values = {"speed": 0.85}
+    if settings.ELEVENLABS_TTS_STABILITY is not None:
+        values["stability"] = settings.ELEVENLABS_TTS_STABILITY
+    return values
+
+
 def render(text, voice_id):
     """Ask ElevenLabs to speak text in one voice and return the MP3 bytes, without caching."""
     if not settings.ELEVENLABS_API_KEY:
@@ -104,7 +112,8 @@ def render(text, voice_id):
         data=json.dumps({
             "text": text,
             "model_id": settings.ELEVENLABS_TTS_MODEL,
-            "voice_settings": {"speed": 0.85},
+            "voice_settings": voice_settings(),
+            "seed": settings.ELEVENLABS_TTS_SEED,
         }).encode(),
         headers={
             "xi-api-key": settings.ELEVENLABS_API_KEY,

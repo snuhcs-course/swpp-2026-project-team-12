@@ -19,6 +19,10 @@ internal class CommentSheetView(context: Context, private val ui: Ui, dismiss: (
     val body = ui.column().apply { setPadding(ui.dp(20), 0, ui.dp(20), ui.dp(16)) }
     val footer = ui.column().apply { setPadding(ui.dp(20), ui.dp(12), ui.dp(20), ui.dp(16)) }
     val statusHost = ui.column().apply { setPadding(ui.dp(20), 0, ui.dp(20), 0) }
+    private val title = ui.text("댓글", 23f, true)
+
+    /** Shows "댓글 N", the same heading the post detail screen uses. */
+    fun showCount(count: Int) { title.text = "댓글 $count" }
     private val panel = ui.column().apply {
         tag = "comment-sheet-panel"
         background = GradientDrawable().apply {
@@ -41,7 +45,7 @@ internal class CommentSheetView(context: Context, private val ui: Ui, dismiss: (
             setPadding(ui.dp(20), ui.dp(8), ui.dp(12), ui.dp(8))
             minimumHeight = ui.dp(64)
         }
-        header.addView(ui.text("댓글", 23f, true), LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(ui.iconButton("close", "댓글 닫기", dismiss))
         panel.addView(header, LinearLayout.LayoutParams(-1, -2))
         ui.line(panel)

@@ -132,6 +132,11 @@ TTS_VOICES = {
     "f2": {"name": "Jiyoung", "voice_id": "O2KReOFLpoR65nz6C9Se", "description": "밝고 젊은 여성 목소리"},
 }
 ELEVENLABS_TTS_MODEL = os.getenv("ELEVENLABS_TTS_MODEL", "eleven_multilingual_v2")
+# One fixed seed keeps a voice sounding the same from clip to clip (best effort on the
+# provider's side). Stability is sent only when set: higher values vary less between clips.
+ELEVENLABS_TTS_SEED = int(os.getenv("ELEVENLABS_TTS_SEED", "1257"))
+ELEVENLABS_TTS_STABILITY = (float(os.environ["ELEVENLABS_TTS_STABILITY"])
+                            if os.getenv("ELEVENLABS_TTS_STABILITY") else None)
 ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "eleven_v4")
 
 # ============ other settings ============
