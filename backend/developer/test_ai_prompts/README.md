@@ -1,34 +1,17 @@
-# Feed description prompt
+# AI prompt tests
 
-The production prompt is `DESCRIPTION_INSTRUCTIONS` in
-`backend/integrations/ai/feed_description.py`. It describes the caption and all ordered post photos
-before graph construction, without retrieving existing graph memories.
+From the repository root, run both suites with mocked model calls.
 
-Run offline request/response tests (no API calls):
-
-```bash
-python3 backend/manage.py test developer.test_ai_prompts developer.test_codes.test_searching.HistoryAPITests developer.test_codes.test_post_migration_compat
+```sh
+python -m pytest backend/developer/test_ai_prompts
 ```
 
-Apply migrations before running construction. The merge migration joins the
-already-applied `0003_post_description` branch with
-`0004_merge_post_photos_summary_cache`; existing descriptions, attachments, and
-summary cache versions are preserved:
+- [Feed descriptions](test_feed_description.py) check caption and author metadata,
+  photo order, text-only posts, missing credentials and incomplete responses.
+- [Daily digests](test_digest_input.py) check grouping by author ID, photo assignment
+  across posts and the order and completeness of the returned summaries.
+  The digest includes at most eight photos from the first eight posts.
 
-```bash
-python3 backend/manage.py migrate
-python3 backend/manage.py run_construction_worker --family-id 1 --once
-```
-
-The worker uses the `SUMMARY_AI_*` model group and `OPENAI_API_KEY` for memory
-descriptions, the same group as displayed summaries; follow-up QA uses `ANSWER_AI_*`. `Post.photo_files()` provides the cover followed by ordered extra
-photos; text-only posts send no images. The worker prefetches attachments and
-the description adapter reads ORM relations and files outside the event loop. It caches a successful
-description on `Post.description`, then stores it in Graphiti. Failed descriptions
-are retried without falling back to the caption; Graphiti failures reuse the cache.
-Existing graph episodes are skipped. Video is not yet supported by the feed model.
-
-To evaluate prompt quality, use a new post with an image and caption, run the worker,
-and inspect `Post.description`. This invokes paid OpenAI and Graphiti calls.
-Check coverage of visible details and legible text, fidelity to caption facts and
-plans, and whether observations are clearly distinguished from caption claims.
+These tests check request structure and response handling. For output quality,
+use the [AI testbed](../../../testbed/README.md). See [AI integration](../../integrations/ai/README.md)
+for the production flows.
